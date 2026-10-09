@@ -1,0 +1,123 @@
+/**
+ * Core types of the model access layer (ADR-0005).
+ * The layer speaks the OpenAI-compatible Chat Completions dialect.
+ */
+
+export type ChatRole = 'system' | 'user' | 'assistant';
+
+export interface ChatMessage {
+  role: ChatRole;
+  content: string;
+}
+
+/** Sampling parameters that roles may set. Unknown provider-specific extras go to `extra`. */
+export interface SamplingParams {
+  temperature?: number;
+  top_p?: number;
+  max_tokens?: number;
+  presence_penalty?: number;
+  frequency_penalty?: number;
+  seed?: number;
+  stop?: string[];
+  /** Merged into the request body as-is (e.g. `reasoning_effort`, `top_k`). */
+  extra?: Record<string, unknown>;
+}
+
+/** How a model is asked for structured output. */
+export type StructuredMode = 'json_schema' | 'json_object' | 'prompt';
+
+export interface ModelSpec {
+  /** Provider id from the provider registry (e.g. "clawrouter", "openrouter", "local"). */
+  provider: string;
+  /** Model id as the provider expects it. */
+  model: string;
+  /** How to request JSON. Defaults to "prompt" (works everywhere). */
+  structured?: StructuredMode;
+  /** Context window in tokens, used by budgets. */
+  contextWindow?: number;
+}
+
+export interface ProviderConfig {
+  id: string;
+  baseUrl: string;
+  /** API key. Never logged; masked in traces. */
+  apiKey?: string;
+  /** Extra headers (e.g. OpenRouter's HTTP-Referer). */
+  headers?: Record<string, string>;
+  /** Request timeout in ms (default 120 000). */
+  timeoutMs?: number;
+  /** Max concurrent requests to this provider (default 4). */
+  concurrency?: number;
+  /**
+   * Transport. "http" (default) calls an OpenAI-compatible endpoint. "queue" writes each request
+   * to <queueDir>/pending/<id>.json and waits for <queueDir>/done/<id>.json — an external worker
+   * (for example an isolated Claude sub-agent per request) produces the completion.
+   */
+  transport?: 'http' | 'queue';
+  queueDir?: string;
+}
+
+export interface Usage {
+  promptTokens: number;
+  completionTokens: number;
+  /** Prompt tokens served from the provider's prefix cache, if reported. */
+  cachedTokens: number;
+  /** Tokens spent on hidden reasoning, if reported. */
+  reasoningTokens: number;
+  /** True when the numbers were estimated locally rather than reported by the provider. */
+  estimated: boolean;
+}
+
+export interface ChatRequest {
+  messages: ChatMessage[];
+  params?: SamplingParams;
+  /** When true the provider-side response cache is bypassed (swipes, regenerations). */
+  noCache?: boolean;
+  /**
+   * Distinguishes independent samples of an otherwise identical request (run index, swipe index).
+   * Turned into the request `seed`, which also defeats proxy-side request deduplication.
+   */
+  sampleKey?: string;
+}
+
+export interface ChatResult {
+  content: string;
+  reasoning?: string;
+  finishReason?: string;
+  usage: Usage;
+  /** Model that actually answered (as reported by the provider, else the requested one). */
+  model: string;
+  provider: string;
+  latencyMs: number;
+  /** Cost in USD computed from the price table (0 for free models). */
+  costUsd: number;
+  /** Where the answer came from. */
+  source: 'live' | 'replay';
+  /** Number of attempts made (1 = first try succeeded). */
+  attempts: number;
+}
+
+export class LLMError extends Error {
+  constructor(
+    message: string,
+    public readonly kind:
+      | 'network'
+      | 'timeout'
+      | 'rate_limit'
+      | 'server'
+      | 'client'
+      | 'empty'
+      | 'refusal'
+      | 'schema'
+      | 'replay_miss',
+    public readonly status?: number,
+    public readonly body?: string,
+  ) {
+    super(message);
+    this.name = 'LLMError';
+  }
+
+  get retryable(): boolean {
+    return ['network', 'timeout', 'rate_limit', 'server', 'empty'].includes(this.kind);
+  }
+}
