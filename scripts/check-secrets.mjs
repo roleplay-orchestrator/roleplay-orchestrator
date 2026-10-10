@@ -4,8 +4,9 @@
  *   node scripts/check-secrets.mjs            # staged files
  *   node scripts/check-secrets.mjs <files...> # explicit files
  */
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync, statSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 
 const PATTERNS = [
   ['OpenAI-style key', /sk-[A-Za-z0-9_-]{20,}/],
@@ -16,17 +17,19 @@ const PATTERNS = [
   ['Google API key', /AIza[0-9A-Za-z_-]{30,}/],
   ['Private key block', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
   ['Token in git URL', /https:\/\/[^\s:@/]+:[^\s@/]{12,}@github\.com/],
+  ['OpenRouter key', /sk-or-v1-[A-Za-z0-9]{20,}/],
 ];
 
 const files = process.argv.length > 2
   ? process.argv.slice(2)
-  : execSync('git diff --cached --name-only --diff-filter=ACM', { encoding: 'utf8' }).split('\n').filter(Boolean);
+  : execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACM', '-z'], { encoding: 'utf8', maxBuffer: 1 << 30 }).split('\0').filter(Boolean);
 
 let found = 0;
 for (const f of files) {
   if (!existsSync(f) || statSync(f).isDirectory() || statSync(f).size > 5_000_000) continue;
   if (/\.(png|jpe?g|webp|gif|charx|risum|zip|bin)$/i.test(f)) continue;
-  const text = readFileSync(f, 'utf8');
+  // Recorded model answers are gzipped JSON: scan their text too.
+  const text = f.endsWith('.gz') ? gunzipSync(readFileSync(f)).toString('utf8') : readFileSync(f, 'utf8');
   text.split('\n').forEach((line, i) => {
     for (const [name, re] of PATTERNS) {
       if (re.test(line)) {

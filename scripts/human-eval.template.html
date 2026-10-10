@@ -1,0 +1,215 @@
+<title>Слепое сравнение ролеплея</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;1,7..72,400&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a reading desk — one pair at a time, two manuscripts side by side (stacked with a switch on phones), a verdict bar under them. */
+:root {
+  --bg: #f3f4f6;
+  --paper: #ffffff;
+  --ink: #1d2430;
+  --muted: #5d6675;
+  --line: #d9dde4;
+  --accent: #2f5d8a;
+  --accent-ink: #ffffff;
+  --player: #eef2f7;
+  --ok: #2e7d4f;
+  --font-prose: "Literata", Georgia, "Times New Roman", serif;
+  --font-ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14181f; --paper: #1b212a; --ink: #e3e7ee; --muted: #9aa3b2; --line: #2c3440;
+    --accent: #7fa8d6; --accent-ink: #0f141a; --player: #222a35; --ok: #6fc391; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #14181f; --paper: #1b212a; --ink: #e3e7ee; --muted: #9aa3b2; --line: #2c3440;
+  --accent: #7fa8d6; --accent-ink: #0f141a; --player: #222a35; --ok: #6fc391; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); font-size: 15px; line-height: 1.5; }
+.wrap { max-width: 1240px; margin: 0 auto; padding-inline: 16px; padding-block: 20px 120px; display: grid; gap: 18px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 20px; }
+h1 { font-size: 22px; font-weight: 600; margin: 0; text-wrap: balance; }
+.lead { color: var(--muted); max-width: 70ch; margin: 4px 0 0; }
+.progress { font-family: var(--font-mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+nav.pairs { display: flex; flex-wrap: wrap; gap: 6px; }
+nav.pairs button { font: 500 13px var(--font-mono); min-width: 40px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); cursor: pointer; }
+nav.pairs button[aria-current="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+nav.pairs button.done::after { content: " ✓"; color: var(--ok); }
+.scene { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+.scene h2 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
+.scene p { margin: 0; color: var(--muted); max-width: 90ch; }
+.switch { display: none; gap: 6px; }
+.switch button { flex: 1; font: 600 14px var(--font-ui); padding: 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); cursor: pointer; }
+.switch button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.desk { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+.ms { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.ms h3 { margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); font: 600 13px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); position: sticky; top: env(safe-area-inset-top, 0px); background: var(--paper); border-radius: 8px 8px 0 0; }
+.ms .body { padding: 6px 18px 18px; font-family: var(--font-prose); font-size: 16px; line-height: 1.65; }
+.ms .body p { margin: 0.7em 0; max-width: 68ch; }
+.turn { background: var(--player); border-radius: 6px; padding: 8px 12px; margin: 14px 0; font-family: var(--font-ui); font-size: 14px; }
+.turn .who { display: block; font: 500 11px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+.verdict { position: fixed; left: 0; right: 0; bottom: 0; background: var(--paper); border-top: 1px solid var(--line); padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px)); }
+.verdict .inner { max-width: 1240px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.choices { display: flex; gap: 6px; }
+.choices button { font: 600 14px var(--font-ui); padding: 9px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
+.choices button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.verdict input[type="text"] { flex: 1 1 260px; min-width: 0; font: 14px var(--font-ui); padding: 9px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+.status { font-size: 13px; color: var(--muted); min-width: 0; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 760px) {
+  .desk { grid-template-columns: 1fr; }
+  .switch { display: flex; }
+  .desk[data-show="A"] .ms[data-side="B"], .desk[data-show="B"] .ms[data-side="A"] { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) { .choices button { transition: background 120ms, color 120ms; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Какая история лучше?</h1>
+      <p class="lead">Две системы провели одну и ту же сцену с одинаковыми репликами игрока (выделены серым). Прочитайте обе и выберите ту, в которую вам было бы интереснее играть. Какая система какая — не показано.</p>
+    </div>
+    <div class="progress" id="progress">оценено 0 из 0</div>
+  </header>
+  <nav class="pairs" id="nav" aria-label="Пары"></nav>
+  <section class="scene" id="scene"><h2></h2><p></p></section>
+  <div class="switch" id="switch">
+    <button type="button" id="showA" aria-pressed="true">Текст A</button>
+    <button type="button" id="showB" aria-pressed="false">Текст B</button>
+  </div>
+  <div class="desk" id="desk" data-show="A">
+    <article class="ms" data-side="A"><h3>Текст A</h3><div class="body" id="bodyA"></div></article>
+    <article class="ms" data-side="B"><h3>Текст B</h3><div class="body" id="bodyB"></div></article>
+  </div>
+</div>
+
+<form class="verdict" id="verdict">
+  <div class="inner">
+    <div class="choices" role="group" aria-label="Выбор">
+      <button type="button" id="choiceA" data-choice="A" aria-pressed="false">A лучше</button>
+      <button type="button" id="choiceTie" data-choice="tie" aria-pressed="false">Равно</button>
+      <button type="button" id="choiceB" data-choice="B" aria-pressed="false">B лучше</button>
+    </div>
+    <input type="text" id="comment" placeholder="Почему (по желанию): персонажи, проза, логика, кто что знает…" maxlength="600">
+    <span class="status" id="status" aria-live="polite">Голоса сохраняются для Claude.</span>
+  </div>
+</form>
+
+<script type="application/json" id="pairs-data">/*PAIRS*/</script>
+<script>
+(function () {
+  const pairs = JSON.parse(document.getElementById('pairs-data').textContent);
+  const votes = {};
+  let current = 0;
+  let db = null;
+  let me = null;
+  const $ = (id) => document.getElementById(id);
+
+  function paragraphs(text) {
+    const frag = document.createDocumentFragment();
+    for (const chunk of text.split(/\n\s*\n/)) {
+      const p = document.createElement('p');
+      p.textContent = chunk.trim();
+      if (p.textContent) frag.appendChild(p);
+    }
+    return frag;
+  }
+  function renderSide(el, entries) {
+    el.replaceChildren();
+    for (const e of entries) {
+      if (e.kind === 'player') {
+        const d = document.createElement('div');
+        d.className = 'turn';
+        const w = document.createElement('span');
+        w.className = 'who';
+        w.textContent = 'Игрок';
+        d.appendChild(w);
+        d.appendChild(document.createTextNode(e.text));
+        el.appendChild(d);
+      } else el.appendChild(paragraphs(e.text));
+    }
+  }
+  function renderNav() {
+    const nav = $('nav');
+    nav.replaceChildren();
+    pairs.forEach((p, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = String(i + 1);
+      b.setAttribute('aria-label', 'Пара ' + (i + 1));
+      if (i === current) b.setAttribute('aria-current', 'true');
+      if (votes[p.id]) b.classList.add('done');
+      b.addEventListener('click', () => show(i));
+      nav.appendChild(b);
+    });
+    const n = pairs.filter((p) => votes[p.id]).length;
+    $('progress').textContent = 'оценено ' + n + ' из ' + pairs.length;
+  }
+  function renderVerdict() {
+    const v = votes[pairs[current].id];
+    for (const id of ['choiceA', 'choiceTie', 'choiceB']) {
+      const b = $(id);
+      b.setAttribute('aria-pressed', String(!!v && v.choice === b.dataset.choice));
+    }
+    $('comment').value = (v && v.comment) || '';
+  }
+  function show(i) {
+    current = i;
+    const p = pairs[i];
+    $('scene').querySelector('h2').textContent = 'Пара ' + (i + 1) + ' · ' + p.title;
+    $('scene').querySelector('p').textContent = p.setting;
+    renderSide($('bodyA'), p.A);
+    renderSide($('bodyB'), p.B);
+    renderNav();
+    renderVerdict();
+    window.scrollTo({ top: 0 });
+  }
+  async function save(choice) {
+    const p = pairs[current];
+    const v = { choice: choice || (votes[p.id] && votes[p.id].choice) || null, comment: $('comment').value.trim(), at: new Date().toISOString() };
+    if (!v.choice) { $('status').textContent = 'Сначала выберите A, B или «Равно».'; return; }
+    votes[p.id] = v;
+    renderNav();
+    renderVerdict();
+    if (!db) { $('status').textContent = 'Сохранение недоступно в этом просмотре: голос виден только здесь.'; return; }
+    try {
+      await db.doc('votes/' + p.id).set(Object.assign({ pair: p.id, by: me }, v));
+      $('status').textContent = 'Сохранено (пара ' + (current + 1) + ').';
+      if (choice && current < pairs.length - 1 && !votes[pairs[current + 1].id]) setTimeout(() => show(current + 1), 400);
+    } catch (e) {
+      $('status').textContent = 'Не удалось сохранить: ' + ((e && e.message) || 'ошибка') + '. Попробуйте ещё раз.';
+    }
+  }
+  for (const id of ['choiceA', 'choiceTie', 'choiceB']) $(id).addEventListener('click', () => save($(id).dataset.choice));
+  $('comment').addEventListener('change', () => { if (votes[pairs[current].id]) save(null); });
+  $('verdict').addEventListener('submit', (e) => { e.preventDefault(); save(null); });
+  for (const side of ['A', 'B']) $('show' + side).addEventListener('click', () => {
+    $('desk').dataset.show = side;
+    $('showA').setAttribute('aria-pressed', String(side === 'A'));
+    $('showB').setAttribute('aria-pressed', String(side === 'B'));
+  });
+
+  show(0);
+  (async () => {
+    if (!window.claude || !window.claude.use) return;
+    const user = await window.claude.use('user');
+    if (user) { try { me = await user.id(); } catch (e) { me = null; } }
+    db = await window.claude.use('db');
+    if (!db) { $('status').textContent = 'Войдите в claude.ai, чтобы голоса сохранялись.'; return; }
+    db.collection('votes').onSnapshot((snap) => {
+      const docs = (snap && snap.docs) || [];
+      for (const d of docs) {
+        const data = typeof d.data === 'function' ? d.data() : d.data;
+        if (data && data.pair) votes[data.pair] = { choice: data.choice, comment: data.comment, at: data.at };
+      }
+      renderNav();
+      renderVerdict();
+    });
+  })();
+})();
+</script>

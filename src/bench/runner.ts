@@ -11,6 +11,7 @@ import type { PromptLibrary } from '../prompts/library.ts';
 import { Tracer } from '../trace/trace.ts';
 import { engineFactory, type Engine } from '../engine/types.ts';
 import { RunDir, recordKey, type RunMeta, type RunRecord } from './records.ts';
+import { SimulatedPlayer } from './player.ts';
 import { scenarioHash, type Scenario } from './scenario.ts';
 
 export interface RunOptions {
@@ -33,6 +34,35 @@ export interface BenchDeps {
   config: Config;
   llm: LLMClient;
   prompts: PromptLibrary;
+}
+
+/**
+ * Engine model reference with per-role overrides: "qwen37f" or "qwen37f/writer=kimi26/mind=ds-flash".
+ * The base model plays every engine role; listed roles get their own model.
+ */
+export function parseModelRef(ref: string): { base: string; roles: Record<string, string> } {
+  const [base, ...rest] = ref.split('/').filter(Boolean);
+  // A bare provider model id ("deepseek/deepseek-v4-flash") has no "=" parts: keep it whole.
+  if (rest.length && !rest.every((r) => r.includes('='))) return { base: ref, roles: {} };
+  const roles: Record<string, string> = {};
+  for (const r of rest) {
+    const [role, model] = r.split('=');
+    if (role && model) roles[role] = model;
+  }
+  return { base: base!, roles };
+}
+
+/** Alias of a model reference for run keys: base alias plus "~role-model" per override. */
+export function modelRefAlias(config: Config, ref: string): string {
+  const { base, roles } = parseModelRef(ref);
+  return [config.aliasOf(base), ...Object.entries(roles).map(([r, m]) => `${r}-${config.aliasOf(m)}`)].join('~');
+}
+
+/** Run config for an engine model reference. */
+export function engineConfig(config: Config, ref: string): Config {
+  const { base, roles } = parseModelRef(ref);
+  const c = config.withEngineModel(base);
+  return Object.keys(roles).length ? c.derive({ roles: Object.fromEntries(Object.entries(roles).map(([r, m]) => [r, { model: m }])) }) : c;
 }
 
 export function formatVariant(fmt: string, v: { tag: string; scenario: string; mode: string; model: string; run: number }): string {
@@ -80,6 +110,7 @@ export async function playScenario(
   base: Omit<RunRecord, 'steps' | 'probes' | 'pov' | 'transcript' | 'storyLog' | 'completed' | 'wallMs'>,
   tracer: Tracer | undefined,
   log: (line: string) => void,
+  player?: SimulatedPlayer,
 ): Promise<RunRecord> {
   const started = Date.now();
   const rec: RunRecord = { ...base, steps: [], probes: [], pov: [], transcript: [], storyLog: '', completed: false, wallMs: 0 };
@@ -89,8 +120,17 @@ export async function playScenario(
   let current = 'start';
   try {
     rec.steps.push(await inSpan('step', 'start', { step: 'start' }, () => engine.start()));
-    for (const step of scn.steps) {
-      current = step.id;
+    for (const [i, scripted] of scn.steps.entries()) {
+      current = scripted.id;
+      let step = scripted;
+      if (step.free) {
+        // Free session turn: the simulated player writes the input from what it has seen.
+        if (!player) throw new Error(`${scn.id}: free turn ${step.id} without a simulated player`);
+        const t = await inSpan('step', `${step.id}:player`, { step: step.id, player: true }, () => player.next(engine.transcript(), i + 1));
+        rec.playerCalls = (rec.playerCalls ?? 0) + t.calls;
+        rec.playerCostUsd = (rec.playerCostUsd ?? 0) + t.costUsd;
+        step = { ...step, player: t.text };
+      }
       const out = await inSpan('step', step.id, { step: step.id }, () => engine.step(step));
       rec.steps.push(out);
       for (const check of scn.pov) {
@@ -121,7 +161,7 @@ export async function runBench(dir: RunDir, opts: RunOptions, deps: BenchDeps): 
   const variantFormat = opts.variantFormat ?? '{tag}-{mode}-{run}';
   dir.ensure();
   for (const m of opts.modes) engineFactory(m); // fail fast on unknown modes
-  const models = opts.models.map((ref) => ({ ref, alias: deps.config.aliasOf(ref), spec: deps.config.model(ref) }));
+  const models = opts.models.map((ref) => ({ ref, alias: modelRefAlias(deps.config, ref), spec: deps.config.model(parseModelRef(ref).base) }));
   const meta: RunMeta = {
     name: dir.dir.split('/').pop() ?? dir.dir,
     tag: opts.tag,
@@ -141,6 +181,11 @@ export async function runBench(dir: RunDir, opts: RunOptions, deps: BenchDeps): 
   if (opts.resume && dir.hasMeta()) {
     const prev = dir.readMeta();
     meta.createdAt = prev.createdAt;
+    // A resumed directory may grow by new modes, models or scenarios: keep what was there.
+    meta.modes = [...new Set([...prev.modes, ...meta.modes])];
+    meta.models = [...prev.models, ...meta.models.filter((m) => !prev.models.some((p) => p.alias === m.alias))];
+    meta.scenarios = { ...prev.scenarios, ...meta.scenarios };
+    meta.runs = Math.max(prev.runs, meta.runs);
     for (const [id, h] of Object.entries(prev.scenarios)) {
       if (meta.scenarios[id] && meta.scenarios[id] !== h) log(`warning: scenario ${id} changed since the first part of this run (${h} → ${meta.scenarios[id]})`);
     }
@@ -151,18 +196,18 @@ export async function runBench(dir: RunDir, opts: RunOptions, deps: BenchDeps): 
   const jobs: Job[] = opts.scenarios.flatMap((scenario) =>
     opts.modes.flatMap((mode) => models.flatMap((m) => Array.from({ length: opts.runs }, (_, i) => ({ scenario, mode, modelRef: m.ref, run: i + 1 })))),
   );
-  const configs = new Map(models.map((m) => [m.ref, deps.config.withEngineModel(m.ref)]));
+  const configs = new Map(models.map((m) => [m.ref, engineConfig(deps.config, m.ref)]));
   const todo = jobs.filter((j) => {
     if (!opts.resume) return true;
-    const key = recordKey({ scenario: j.scenario.id, mode: j.mode, modelAlias: deps.config.aliasOf(j.modelRef), run: j.run });
+    const key = recordKey({ scenario: j.scenario.id, mode: j.mode, modelAlias: modelRefAlias(deps.config, j.modelRef), run: j.run });
     const prev = dir.readRecord(key);
     return !(prev && prev.completed);
   });
   log(`Bench ${meta.name}: ${todo.length} of ${jobs.length} run(s) to play (${opts.scenarios.length} scenario(s) × ${opts.modes.length} mode(s) × ${models.length} model(s) × ${opts.runs})`);
 
   const records = await pool(todo, opts.parallel ?? 3, async (job) => {
-    const alias = deps.config.aliasOf(job.modelRef);
-    const spec = deps.config.model(job.modelRef);
+    const alias = modelRefAlias(deps.config, job.modelRef);
+    const spec = deps.config.model(parseModelRef(job.modelRef).base);
     const variant = formatVariant(variantFormat, { tag: opts.tag, scenario: job.scenario.id, mode: job.mode, model: alias, run: job.run });
     const config = configs.get(job.modelRef)!;
     const engine = engineFactory(job.mode)(job.scenario, { llm: deps.llm, config, prompts: deps.prompts, tracer, variant });
@@ -177,8 +222,9 @@ export async function runBench(dir: RunDir, opts: RunOptions, deps: BenchDeps): 
       variant,
       startedAt: new Date().toISOString(),
     };
+    const player = job.scenario.session ? new SimulatedPlayer(job.scenario, { llm: deps.llm, config, prompts: deps.prompts, tracer, variant }) : undefined;
     const rec = await tracer.run('turn', `${job.scenario.id}/${job.mode}/${alias}#${job.run}`, { scenario: job.scenario.id, mode: job.mode, model: spec.model, run: job.run, variant }, () =>
-      playScenario(engine, job.scenario, base, tracer, log),
+      playScenario(engine, job.scenario, base, tracer, log, player),
     );
     dir.writeRecord(rec);
     return rec;

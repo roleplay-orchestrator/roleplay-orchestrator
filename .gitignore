@@ -11,3 +11,14 @@ dist/
 # runs/ is tracked on purpose: it holds the archived prototype runs (see runs/README.md).
 # Requests waiting for a worker are transient:
 runs/queue/pending/
+
+# Bench traces are rebuilt from the recorded answers (cache) by replaying a run; too large for git.
+runs/bench/*/trace.jsonl
+runs/bench/*/judge-trace.jsonl
+# Early and smoke bench runs keep records and verdicts in git, not their recorded answers.
+runs/bench/sess1/cache/
+runs/bench/ens-try/cache/
+runs/bench/f1smoke/cache/
+runs/bench/f2smoke/cache/
+# Human-eval answer key stays out until the votes are in.
+runs/human/*/key.json

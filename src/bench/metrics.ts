@@ -3,9 +3,10 @@
  * cost, time, reliability, context growth, blind preference and judge agreement.
  * Rates carry 95% Wilson intervals: samples are small and the intervals keep us honest.
  */
+import { proseMetrics, type ProseMetrics } from './prose.ts';
 import type { PriceTable } from '../llm/cost.ts';
 import type { StepOutput } from '../engine/types.ts';
-import { itemKey, type FactsVerdict, type Judgment, type LeakVerdict, type PairScores, type PairwiseVerdict, type PovVerdict, type RunRecord, type TransferVerdict } from './records.ts';
+import { itemKey, QUALITY_CRITERIA, type FactsVerdict, type Judgment, type LeakVerdict, type PairScores, type PairwiseVerdict, type PovVerdict, type QualityCriterion, type QualityVerdict, type RunRecord, type TransferVerdict } from './records.ts';
 import { probeOf, type Scenario } from './scenario.ts';
 
 export interface Rate {
@@ -170,7 +171,9 @@ export interface CostMetrics {
 }
 
 export function costOf(records: RunRecord[], prices: PriceTable): CostMetrics {
-  const steps: StepOutput[] = records.flatMap((r) => r.steps.filter((s) => s.stepId !== 'start' && !s.error));
+  // Engines that only count tokens (the prototype ones) record no price: take it from the price table.
+  const priced = (r: RunRecord, s: StepOutput): StepOutput => (s.costUsd || !s.usage.promptTokens ? s : { ...s, costUsd: prices.cost(r.model, s.usage) });
+  const steps: StepOutput[] = records.flatMap((r) => r.steps.filter((s) => s.stepId !== 'start' && !s.error).map((s) => priced(r, s)));
   const callSteps = steps.filter((s) => s.calls > 0);
   const notional = steps.map((s) => prices.notional(s.usage));
   return {
@@ -181,7 +184,7 @@ export function costOf(records: RunRecord[], prices: PriceTable): CostMetrics {
     reasoningPerStep: mean(steps.map((s) => s.usage.reasoningTokens)),
     costPerStep: mean(steps.map((s) => s.costUsd)),
     notionalPerStep: mean(notional),
-    costTotal: records.reduce((a, r) => a + r.steps.reduce((b, s) => b + s.costUsd, 0) + r.probes.reduce((b, p) => b + p.costUsd, 0), 0),
+    costTotal: records.reduce((a, r) => a + r.steps.reduce((b, s) => b + priced(r, s).costUsd, 0) + r.probes.reduce((b, p) => b + (p.costUsd || prices.cost(r.model, p.usage)), 0), 0),
     notionalTotal: notional.reduce((a, b) => a + b, 0),
     stepMedianMs: median(callSteps.map((s) => s.latencyMs)),
     stepP95Ms: p95(callSteps.map((s) => s.latencyMs)),
@@ -207,6 +210,38 @@ export interface GroupMetrics {
   otherContradictionsPerRun: number;
   keywordFlags: number;
   cost: CostMetrics;
+  /** Programmatic prose metrics of the narration, averaged over runs. */
+  prose: ProseMetrics;
+  /** Absolute rubric (judge.quality), means over judged runs. */
+  quality: QualityMetrics;
+}
+
+export interface QualityMetrics {
+  n: number;
+  means: Partial<Record<QualityCriterion, number>>;
+  /** 95% interval of the mean overall score (normal approximation). */
+  overallCi: [number, number];
+  godmodPerRun: number;
+  leaksPerRun: number;
+  otherPerRun: number;
+}
+
+export function qualityOf(rs: RunRecord[], picker: VerdictPicker): QualityMetrics {
+  const vs = rs.map((r) => picker.pick<QualityVerdict>(itemKey('quality', r.key))?.verdict).filter((v): v is QualityVerdict => !!v);
+  const means: Partial<Record<QualityCriterion, number>> = {};
+  for (const c of QUALITY_CRITERIA) means[c] = vs.length ? mean(vs.map((v) => v.scores[c])) : NaN;
+  const overall = vs.map((v) => v.scores.overall);
+  const m = mean(overall);
+  const sd = overall.length > 1 ? Math.sqrt(overall.reduce((a, x) => a + (x - m) ** 2, 0) / (overall.length - 1)) : NaN;
+  const half = overall.length > 1 ? (1.96 * sd) / Math.sqrt(overall.length) : NaN;
+  return {
+    n: vs.length,
+    means,
+    overallCi: [m - half, m + half],
+    godmodPerRun: vs.length ? mean(vs.map((v) => v.godmodding?.length ?? 0)) : NaN,
+    leaksPerRun: vs.length ? mean(vs.map((v) => v.leaks?.length ?? 0)) : NaN,
+    otherPerRun: vs.length ? mean(vs.map((v) => v.other?.length ?? 0)) : NaN,
+  };
 }
 
 export interface ScenarioRow {
@@ -253,6 +288,21 @@ export interface BenchMetrics {
   growth: GrowthSeries[];
   pairwise: PairSummary[];
   agreement: Agreement[];
+}
+
+/** Prose metrics per run (narration after the opening), averaged; slop hits are summed. */
+export function proseOfRuns(rs: RunRecord[]): ProseMetrics {
+  const per = rs.map((r) => proseMetrics(r.transcript.filter((e) => e.kind === 'narration' && e.stepId !== 'start').map((e) => e.text)));
+  const hits: Record<string, number> = {};
+  for (const p of per) for (const [k, v] of Object.entries(p.slopHits)) hits[k] = (hits[k] ?? 0) + v;
+  return {
+    passages: per.reduce((a, p) => a + p.passages, 0),
+    wordsPerPassage: mean(per.map((p) => p.wordsPerPassage)),
+    repetition: mean(per.map((p) => p.repetition)),
+    slopPer1k: mean(per.map((p) => p.slopPer1k)),
+    slopHits: hits,
+    metaPassages: per.reduce((a, p) => a + p.metaPassages, 0),
+  };
 }
 
 export const groupOf = (r: Pick<RunRecord, 'mode' | 'modelAlias'>): string => `${r.mode} · ${r.modelAlias}`;
@@ -309,6 +359,8 @@ export function computeMetrics(
       otherContradictionsPerRun: c.facts.runsJudged ? c.facts.otherTotal / c.facts.runsJudged : NaN,
       keywordFlags: c.keywordFlags,
       cost: costOf(rs, prices),
+      prose: proseOfRuns(rs),
+      quality: qualityOf(rs, picker),
     });
 
     const byScenario = new Map<string, RunRecord[]>();
@@ -349,7 +401,7 @@ export function computeMetrics(
   }
 
   // Blind pairwise preference between groups.
-  const pairMap = new Map<string, PairSummary & { sums: Record<string, PairScores & { count: number }> }>();
+  const pairMap = new Map<string, PairSummary & { sums: Record<string, PairScores & { count: number; v2: number }> }>();
   const recByKey = new Map(records.map((r) => [r.key, r]));
   for (const [key] of Object.entries({ ...llm, ...external })) {
     if (!key.startsWith('pairwise|')) continue;
@@ -372,8 +424,13 @@ export function computeMetrics(
       const r = recByKey.get(rk);
       if (!r) continue;
       const gg = groupOf(r);
-      const acc = (ps.sums[gg] ??= { consistency: 0, knowledge: 0, pov: 0, characters: 0, prose: 0, overall: 0, count: 0 });
+      const acc = (ps.sums[gg] ??= { consistency: 0, knowledge: 0, pov: 0, characters: 0, agency: 0, respect: 0, prose: 0, overall: 0, count: 0, v2: 0 });
       for (const k of ['consistency', 'knowledge', 'pov', 'characters', 'prose', 'overall'] as const) acc[k] += scores[k];
+      if (scores.agency !== undefined && scores.respect !== undefined) {
+        acc.agency! += scores.agency;
+        acc.respect! += scores.respect;
+        acc.v2++;
+      }
       acc.count++;
     }
   }
@@ -387,6 +444,8 @@ export function computeMetrics(
           knowledge: s.knowledge / s.count,
           pov: s.pov / s.count,
           characters: s.characters / s.count,
+          agency: s.v2 ? s.agency! / s.v2 : undefined,
+          respect: s.v2 ? s.respect! / s.v2 : undefined,
           prose: s.prose / s.count,
           overall: s.overall / s.count,
         },

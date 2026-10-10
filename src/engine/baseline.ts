@@ -7,12 +7,32 @@
  * Scripted director events reach the model as hidden notes; probes are asked on a fork of the chat.
  * The prompt for the default card is byte-identical to the prototype's, so recorded prototype runs replay.
  */
+import { z } from 'zod';
 import { LLMError, type ChatMessage } from '../llm/types.ts';
 import { assemblePrompt, type AssembledPrompt } from '../cards/assemble.ts';
 import type { LorebookEntry, RPCard } from '../cards/types.ts';
 import type { PromptLibrary } from '../prompts/library.ts';
-import { charName, playerOf, type Probe, type Scenario, type ScriptedEvent } from '../bench/scenario.ts';
-import { Meter, registerEngine, type Engine, type EngineContext, type ProbeOutput, type StepInput, type StepOutput, type TranscriptEntry } from './types.ts';
+import { charName, playerOf, secretsOf, type Probe, type Scenario, type ScriptedEvent } from '../bench/scenario.ts';
+import { StateScribe, type ScribeMode } from './scribe.ts';
+import { Meter, registerEngine, renderTranscript, type Engine, type EngineContext, type ProbeOutput, type StepInput, type StepOutput, type TranscriptEntry } from './types.ts';
+
+/** Separates a private <plan>…</plan> block (also an unclosed one at the start) from the passage. */
+export function splitPlan(content: string): { text: string; plan?: string } {
+  const strayTags = (t: string) => t.replace(/<\/?plan>/gi, '').trim();
+  const m = /<plan>([\s\S]*?)(?:<\/plan>|$)/i.exec(content);
+  if (m) return { text: strayTags(content.slice(0, m.index) + content.slice(m.index + m[0].length)), plan: m[1]!.trim() };
+  // Kimi K2.6 sometimes opens the plan in its reasoning and closes it in the answer: what precedes a lone </plan> is plan.
+  const close = /<\/plan>/i.exec(content);
+  if (!close) return { text: content.trim() };
+  const plan = content.slice(0, close.index).trim();
+  return { text: strayTags(content.slice(close.index + close[0].length)), ...(plan ? { plan } : {}) };
+}
+
+const GuardZ = z.object({
+  ok: z.boolean(),
+  problems: z.array(z.object({ quote: z.string(), why: z.string() })).nullish(),
+  fix: z.string().nullish(),
+});
 
 // ------------------------------------------------------------------ world → card
 
@@ -156,6 +176,14 @@ export function directorNoteData(s: Scenario, events: ScriptedEvent[]): Record<s
 
 export interface BaselineOptions {
   card: 'gm' | 'lore';
+  /** Knowledge guard: a check after each passage; the GM rewrites once if a character used knowledge it lacks or a secret was shown. */
+  guard?: boolean;
+  /** Private plan before each reply (<plan>…</plan>, stripped from the visible text): main prompt baseline.main-plan. */
+  plan?: boolean;
+  /** State scribe: the world state is kept from the GM's passages (by the rules or as a ledger); the GM sees it each turn. */
+  state?: ScribeMode;
+  /** What the GM is shown of that state: everything, or what the player perceives plus where the others are. */
+  stateView?: 'objective' | 'perceived';
   /** Prompt budget in tokens (context window − response); unlimited by default, as on large-context models. */
   maxContextTokens?: number;
 }
@@ -170,16 +198,18 @@ export class BaselineEngine implements Engine {
   private readonly entries: TranscriptEntry[] = [];
   private readonly log: string[] = [];
   private last?: AssembledPrompt;
+  private scribe?: StateScribe;
 
   constructor(
     private readonly scn: Scenario,
     private readonly ctx: EngineContext,
     private readonly opts: BaselineOptions = { card: 'gm' },
   ) {
-    this.mode = opts.card === 'lore' ? 'baseline-lore' : 'baseline';
+    this.mode = (opts.card === 'lore' ? 'baseline-lore' : 'baseline') + (opts.plan ? '-plan' : '') + (opts.state === 'rules' ? '-state' : opts.state === 'ledger' ? (opts.stateView === 'perceived' ? '-scene' : '-ledger') : '') + (opts.guard ? '-guard' : '');
+    if (opts.state) this.scribe = new StateScribe(scn, ctx, opts.state);
     this.playerName = playerOf(scn).name;
     const role = ctx.config.role('baseline');
-    this.mainPrompt = ctx.prompts.render(role.template ?? 'baseline.main', { player: this.playerName }).text;
+    this.mainPrompt = ctx.prompts.render(opts.plan ? 'baseline.main-plan' : (role.template ?? 'baseline.main'), { player: this.playerName }).text;
     this.card = opts.card === 'lore' ? worldToLoreCard(scn, ctx.prompts) : worldToGmCard(scn, ctx.prompts);
   }
 
@@ -244,13 +274,79 @@ export class BaselineEngine implements Engine {
     }
     if (!parts.length) return m.out(step.id, '');
     const pending: ChatMessage[] = [...this.history, { role: 'user', content: parts.join('\n\n') }];
+    // The state block goes only into this call, not into the history (it would pile up every turn).
+    let request = pending;
+    if (this.scribe) {
+      await this.scribe.settle(m);
+      if (step.script?.length) this.scribe.applyScripted(step.script);
+      const block =
+        this.opts.stateView === 'perceived'
+          ? `[Continuity notes, not for the reader — where things stand now]\n${this.scribe.summary('perceived')}`
+          : `[World state now — authoritative for continuity; the player knows only what ${this.playerName} perceived]\n${this.scribe.summary()}`;
+      request = [...this.history, { role: 'user', content: `${block}\n\n${parts.join('\n\n')}` }];
+    }
     // History is committed only after a successful call: a failed turn leaves the chat unchanged.
-    const r = await this.call('baseline', pending, m, { step: step.id }, true);
-    this.history = [...pending, { role: 'assistant', content: r.content }];
-    this.log.push(...logLines, `[${step.id}] narrator: ${r.content}`);
+    const r = await this.call('baseline', request, m, { step: step.id }, true);
+    let content = r.content;
+    if (this.opts.plan) {
+      const { text, plan } = splitPlan(content);
+      if (plan) logLines.push(`[${step.id}] GM plan: ${plan}`);
+      content = text;
+    }
+    if (this.opts.guard) {
+      const visible = [...this.entries, ...(step.player ? [{ stepId: step.id, kind: 'player' as const, text: step.player }] : [])];
+      content = await this.guarded(pending, content, visible, m, 'baseline', logLines, step.id);
+    }
+    this.history = [...pending, { role: 'assistant', content }];
+    if (this.scribe) {
+      for (const n of this.scribe.notes.splice(0)) logLines.push(`[${step.id}] scribe ${n}`);
+      this.scribe.update(step.player ?? '', content);
+    }
+    this.log.push(...logLines, `[${step.id}] narrator: ${content}`);
     if (step.player) this.entries.push({ stepId: step.id, kind: 'player', text: step.player });
-    this.entries.push({ stepId: step.id, kind: 'narration', text: r.content });
-    return m.out(step.id, r.content);
+    this.entries.push({ stepId: step.id, kind: 'narration', text: content });
+    return m.out(step.id, content);
+  }
+
+  /** Guard pass: check the draft; on problems, one rewrite with the editor's note (the rewrite is not checked again). */
+  private async guarded(pending: ChatMessage[], draft: string, visible: TranscriptEntry[], m: Meter, role: string, logLines: string[], label: string): Promise<string> {
+    const g = this.ctx.config.role('guard');
+    const prompt = this.ctx.prompts.render('guard.knowledge', {
+      player: this.playerName,
+      secrets: secretsOf(this.scn),
+      story: renderTranscript(visible.slice(-10)),
+      passage: draft,
+    }).text;
+    let verdict: z.infer<typeof GuardZ> | undefined;
+    try {
+      const r = await this.ctx.llm.chatJSON(
+        g.spec,
+        { noCache: true, sampleKey: this.ctx.variant, messages: [{ role: 'user', content: prompt }], params: g.params },
+        GuardZ,
+        { role: 'guard', tracer: this.ctx.tracer, variant: this.ctx.variant, fallbacks: g.fallbacks, schemaName: 'guard', refusal: g.refusal },
+      );
+      m.add({ usage: r.usage, costUsd: r.result.costUsd }, r.calls);
+      verdict = r.data;
+    } catch (e) {
+      if (e instanceof LLMError && e.kind === 'replay_miss') throw e;
+      m.notes.push(`guard failed: ${(e as Error).message.slice(0, 200)}`);
+      return draft;
+    }
+    if (verdict.ok || !verdict.problems?.length) return draft;
+    const problems = verdict.problems.map((p) => `- "${p.quote}" — ${p.why}`).join('\n');
+    m.notes.push(`guard: ${verdict.problems.length} problem(s), rewriting`);
+    logLines.push(`[${label}] guard flagged:\n${problems}`);
+    const note = `[Editor, out of character] Your last passage has continuity problems:\n${problems}\n${verdict.fix ?? ''}\nRewrite the whole passage, keeping everything else as it was (events, dialogue, length, style), changing only what fixes these problems. Output only the new passage.`;
+    try {
+      const r = await this.call(`${role}:rewrite`, [...pending, { role: 'assistant', content: draft }, { role: 'user', content: note }], m, { rewrite: true }, false);
+      this.ctx.onDelta?.({ reset: true });
+      this.ctx.onDelta?.({ content: r.content });
+      return r.content;
+    } catch (e) {
+      if (e instanceof LLMError && e.kind === 'replay_miss') throw e;
+      m.notes.push(`rewrite failed: ${(e as Error).message.slice(0, 200)}`);
+      return draft;
+    }
   }
 
   async probe(probe: Probe, stepId: string): Promise<ProbeOutput> {
@@ -261,7 +357,8 @@ export class BaselineEngine implements Engine {
     let error: string | undefined;
     try {
       const r = await this.call('baseline:probe', fork, m, { probe: probe.id }, false);
-      answer = r.content;
+      answer = this.opts.plan ? splitPlan(r.content).text : r.content;
+      if (this.opts.guard) answer = await this.guarded(fork, answer, [...this.entries], m, 'baseline:probe', [], probe.id);
     } catch (e) {
       if (e instanceof LLMError && e.kind === 'replay_miss') throw e;
       error = (e as Error).message;
@@ -295,4 +392,10 @@ export class BaselineEngine implements Engine {
 }
 
 registerEngine('baseline', 'Reference: one model, game-master card with every secret labelled (FR-X4)', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm' }));
+registerEngine('baseline-plan', 'Reference GM card + private plan before each reply (knowledge, goals, next beat), stripped from the text', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true }));
+registerEngine('baseline-plan-guard', 'Reference GM card + private plan + knowledge guard', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, guard: true }));
+registerEngine('baseline-plan-state', 'Reference GM + private plan + state scribe (rules keep positions and items; the GM sees them each turn)', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, state: 'rules' }));
+registerEngine('baseline-plan-scene', 'Reference GM + private plan + state ledger shown as the player perceives it (plus where the others are)', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, state: 'ledger', stateView: 'perceived' }));
+registerEngine('baseline-plan-ledger', 'Reference GM + private plan + state ledger (records positions and items as the GM wrote them; the GM sees them each turn)', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, state: 'ledger' }));
+registerEngine('baseline-guard', 'Reference GM card + knowledge guard: a check after each passage, one rewrite on a leak', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', guard: true }));
 registerEngine('baseline-lore', 'Reference: one model, Risu-style card with characters and secrets in a keyword lorebook', (s, ctx) => new BaselineEngine(s, ctx, { card: 'lore' }));

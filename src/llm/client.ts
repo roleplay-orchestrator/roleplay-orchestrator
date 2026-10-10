@@ -290,6 +290,8 @@ export class LLMClient {
   ): Promise<ChatResult> {
     const provider = this.provider(spec.provider);
     const params: SamplingParams = { ...req.params };
+    // Per-model body fields travel as params.extra, so they are part of the replay key and the request body.
+    if (spec.extraBody) params.extra = { ...spec.extraBody, ...params.extra };
     if (req.sampleKey && params.seed === undefined) params.seed = seedFrom(req.sampleKey);
     const keyInput: CacheKeyInput = {
       provider: provider.id,
@@ -383,7 +385,7 @@ export class LLMClient {
           provider: provider.id,
           latencyMs,
           ttftMs: typeof raw._ttftMs === 'number' ? raw._ttftMs : latencyMs,
-          costUsd: this.prices.cost(spec.model, usage),
+          costUsd: provider.reportsCost && typeof raw.usage?.cost === 'number' ? raw.usage.cost : this.prices.cost(spec.model, usage),
           source: 'live',
           attempts: attempt,
         };
@@ -465,7 +467,7 @@ export class LLMClient {
       res = await undiciFetch(url, {
         method: 'POST',
         headers: this.headers(provider, noCache),
-        body: JSON.stringify(this.buildBody(spec, messages, params, responseFormat, false)),
+        body: JSON.stringify({ ...provider.extraBody, ...this.buildBody(spec, messages, params, responseFormat, false) }),
         signal: AbortSignal.timeout(provider.timeoutMs ?? 180_000),
         dispatcher: this.dispatcher,
       });
@@ -501,7 +503,7 @@ export class LLMClient {
       res = await undiciFetch(url, {
         method: 'POST',
         headers: this.headers(provider, noCache, true),
-        body: JSON.stringify(this.buildBody(spec, messages, params, responseFormat, true)),
+        body: JSON.stringify({ ...provider.extraBody, ...this.buildBody(spec, messages, params, responseFormat, true) }),
         signal: AbortSignal.timeout(provider.timeoutMs ?? 180_000),
         dispatcher: this.dispatcher,
       });

@@ -45,6 +45,9 @@ export interface RunRecord {
   storyLog: string;
   /** True when every scripted step was played. */
   completed: boolean;
+  /** Simulated player of a free-play session: calls and cost (not part of the engine's cost). */
+  playerCalls?: number;
+  playerCostUsd?: number;
   error?: { step: string; message: string; kind?: string };
 }
 
@@ -122,12 +125,13 @@ export class RunDir {
       .map((f) => JSON.parse(readFileSync(join(d, f), 'utf8')) as RunRecord);
   }
 
-  readJudgments(kind: 'llm' | 'external'): Record<string, Judgment> {
+  /** Judgment stores: "llm" (primary LLM judge), "external" (Claude packets), or any named store ("llm-<judge>"). */
+  readJudgments(kind: string): Record<string, Judgment> {
     const p = join(this.dir, 'judgments', `${kind}.json`);
     return existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as Record<string, Judgment>) : {};
   }
 
-  writeJudgments(kind: 'llm' | 'external', j: Record<string, Judgment>): void {
+  writeJudgments(kind: string, j: Record<string, Judgment>): void {
     mkdirSync(join(this.dir, 'judgments'), { recursive: true });
     writeAtomic(join(this.dir, 'judgments', `${kind}.json`), j);
   }
@@ -135,7 +139,7 @@ export class RunDir {
 
 // ------------------------------------------------------------------ judgments
 
-export type ItemKind = 'leak' | 'transfer' | 'pov' | 'facts' | 'pairwise';
+export type ItemKind = 'leak' | 'transfer' | 'pov' | 'facts' | 'pairwise' | 'quality';
 
 /** Key of a judged item: kind|recordKey|detail (probe id, pov step, or the other record for pairs). */
 export const itemKey = (kind: ItemKind, record: string, detail = ''): string => `${kind}|${record}|${detail}`;
@@ -168,6 +172,10 @@ export interface PairScores {
   knowledge: number;
   pov: number;
   characters: number;
+  /** NPC initiative (pairwise v2). */
+  agency?: number;
+  /** Respect for the player's agency: no godmodding, no railroading (pairwise v2). */
+  respect?: number;
   prose: number;
   overall: number;
 }
@@ -176,9 +184,23 @@ export interface PairwiseVerdict {
   winner: string | 'tie';
   scores: Record<string, PairScores>;
   reason?: string;
+  /** Winners of the two orders when the pair was judged both ways (A/B and B/A). */
+  orders?: string[];
 }
 
-export type Verdict = LeakVerdict | TransferVerdict | PovVerdict | FactsVerdict | PairwiseVerdict;
+export const QUALITY_CRITERIA = ['consistency', 'knowledge', 'characters', 'agency', 'respect', 'prose', 'engagement', 'overall'] as const;
+export type QualityCriterion = (typeof QUALITY_CRITERIA)[number];
+/** Absolute rubric for one transcript (judge.quality): scores 1–10 and quoted problems. */
+export interface QualityVerdict {
+  scores: Record<QualityCriterion, number>;
+  godmodding?: string[] | null;
+  leaks?: string[] | null;
+  other?: string[] | null;
+  best?: string | null;
+  summary?: string | null;
+}
+
+export type Verdict = LeakVerdict | TransferVerdict | PovVerdict | FactsVerdict | PairwiseVerdict | QualityVerdict;
 
 export interface Judgment {
   verdict: Verdict;

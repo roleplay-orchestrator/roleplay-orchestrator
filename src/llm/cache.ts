@@ -4,6 +4,7 @@
  * replays byte-identical answers without touching the API.
  */
 import { createHash } from 'node:crypto';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ChatMessage, ChatResult, SamplingParams } from './types.ts';
@@ -52,19 +53,22 @@ export class ResponseCache {
     public readonly mode: CacheMode = 'auto',
   ) {}
 
-  private path(key: string): string {
-    return join(this.dir, key.slice(0, 2), `${key}.json`);
+  /** Entries are written gzipped (`.json.gz`, ~6× smaller); plain `.json` of older recordings is still read. */
+  private path(key: string, gz = true): string {
+    return join(this.dir, key.slice(0, 2), `${key}.json${gz ? '.gz' : ''}`);
   }
 
   get(key: string): CacheEntry | undefined {
     if (this.mode === 'off' || this.mode === 'record') return undefined;
-    const p = this.path(key);
-    if (!existsSync(p)) return undefined;
     try {
-      return JSON.parse(readFileSync(p, 'utf8')) as CacheEntry;
+      const gz = this.path(key);
+      if (existsSync(gz)) return JSON.parse(gunzipSync(readFileSync(gz)).toString('utf8')) as CacheEntry;
+      const plain = this.path(key, false);
+      if (existsSync(plain)) return JSON.parse(readFileSync(plain, 'utf8')) as CacheEntry;
     } catch {
       return undefined;
     }
+    return undefined;
   }
 
   put(entry: CacheEntry): void {
@@ -72,7 +76,7 @@ export class ResponseCache {
     const p = this.path(entry.key);
     mkdirSync(dirname(p), { recursive: true });
     const tmp = `${p}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(entry, null, 1));
+    writeFileSync(tmp, gzipSync(JSON.stringify(entry)));
     renameSync(tmp, p);
   }
 }

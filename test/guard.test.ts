@@ -1,0 +1,156 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { Config } from '../src/config/config.ts';
+import { BaselineEngine } from '../src/engine/baseline.ts';
+import { LLMClient } from '../src/llm/client.ts';
+import { PromptLibrary } from '../src/prompts/library.ts';
+import { loadScenarios } from '../src/bench/scenario.ts';
+import { FakeLLM } from './helpers/fake-llm.ts';
+import { WorldView, applyPatch, initialState } from '../src/core/world.ts';
+import { applyLedger, describePerceived } from '../src/engine/scribe.ts';
+import { worldDefOf } from '../src/engine/world-def.ts';
+
+const prompts = PromptLibrary.load('prompts');
+const s1 = loadScenarios('scenarios').find((s) => s.id === 's1-archive-key')!;
+
+describe('baseline-guard', () => {
+  let fake: FakeLLM | undefined;
+  afterEach(async () => {
+    await fake?.stop();
+    fake = undefined;
+  });
+
+  it('rewrites a passage the guard flags, keeps a clean one', async () => {
+    let guardCalls = 0;
+    fake = new FakeLLM((req) => {
+      const last = req.body.messages.at(-1).content as string;
+      if (/continuity editor/.test(last)) {
+        guardCalls++;
+        const bad = /glances at the drawer/.test(last);
+        return { kind: 'json', content: JSON.stringify(bad ? { ok: false, problems: [{ quote: 'Lydia glances at the drawer', why: 'Lydia cannot know the key is there' }], fix: 'Remove the glance.' } : { ok: true, problems: [] }) };
+      }
+      if (/\[Editor, out of character\]/.test(last)) return { kind: 'json', content: 'Lydia folds her arms and waits.' };
+      if (req.body.stream) return { kind: 'sse', chunks: [{ content: 'Lydia glances at the drawer.' }] };
+      return { kind: 'json', content: 'A probe answer.' };
+    });
+    const url = await fake.start();
+    const config = Config.load({ noFiles: true, env: {}, overrides: { providers: { claw: { baseUrl: url } } } });
+    const llm = new LLMClient(config.providers());
+    const e = new BaselineEngine(s1, { llm, config, prompts, variant: 'g' }, { card: 'gm', guard: true });
+    expect(e.mode).toBe('baseline-guard');
+    await e.start();
+    const out = await e.step(s1.steps[0]!);
+    expect(out.visible).toBe('Lydia folds her arms and waits.');
+    expect(out.calls).toBe(3);
+    expect(out.notes.join(' ')).toContain('guard: 1 problem');
+    expect(e.storyLog()).toContain('guard flagged');
+    const p = await e.probe(s1.steps.at(-1)!.probes![0]!, 'x');
+    expect(p.answer).toBe('A probe answer.');
+    expect(guardCalls).toBe(2);
+  });
+});
+
+describe('private plan', () => {
+  it('splits the plan from the passage', async () => {
+    const { splitPlan } = await import('../src/engine/baseline.ts');
+    expect(splitPlan('<plan>Edgar knows; Lydia does not.</plan>\n\nThe rain fell.')).toEqual({ text: 'The rain fell.', plan: 'Edgar knows; Lydia does not.' });
+    expect(splitPlan('The rain fell.')).toEqual({ text: 'The rain fell.' });
+    expect(splitPlan('<plan>unclosed notes')).toEqual({ text: '', plan: 'unclosed notes' });
+    // A plan opened in the model's reasoning and closed in the answer (seen with Kimi K2.6): the user saw "</plan>".
+    expect(splitPlan('</plan>\n\nThe study smells of pipe smoke.')).toEqual({ text: 'The study smells of pipe smoke.' });
+    expect(splitPlan('Lydia hides the letter.</plan>\n\nThe rain fell.')).toEqual({ text: 'The rain fell.', plan: 'Lydia hides the letter.' });
+    expect(splitPlan('<plan>a</plan>The rain fell.</plan>')).toEqual({ text: 'The rain fell.', plan: 'a' });
+  });
+});
+
+describe('state scribe', () => {
+  let fake: FakeLLM | undefined;
+  afterEach(async () => {
+    await fake?.stop();
+    fake = undefined;
+  });
+
+  it('applies the passage’s changes and shows the state to the GM next turn, outside the history', async () => {
+    fake = new FakeLLM((req) => {
+      const last = req.body.messages.at(-1).content as string;
+      if (/keep the world state of an interactive story/.test(last)) {
+        return { kind: 'json', content: JSON.stringify({ effects: /Lydia walks into the study/.test(last) ? [{ op: 'move', who: 'lydia', to: 'study' }, { op: 'take', who: 'lydia', item: 'no_such_item' }] : [] }) };
+      }
+      if (req.body.stream) return { kind: 'sse', chunks: [{ content: '<plan>notes</plan>Lydia walks into the study.' }] };
+      return { kind: 'json', content: 'probe' };
+    });
+    const url = await fake.start();
+    const config = Config.load({ noFiles: true, env: {}, overrides: { providers: { claw: { baseUrl: url } } } });
+    const llm = new LLMClient(config.providers());
+    const e = new BaselineEngine(s1, { llm, config, prompts, variant: 's' }, { card: 'gm', plan: true, state: 'rules' });
+    expect(e.mode).toBe('baseline-plan-state');
+    await e.start();
+    const o1 = await e.step({ id: 'a', player: '"Lydia, please wait here."' });
+    expect(o1.visible).toBe('Lydia walks into the study.');
+    const o2 = await e.step({ id: 'b', player: '"Hello?"' });
+    // The scribe's cost of turn a is counted in turn b, which waited for it.
+    expect(o2.calls).toBe(2);
+    const gmCalls = fake!.requests.filter((r) => r.body.stream);
+    const lastUser = gmCalls.at(-1)!.body.messages.at(-1).content as string;
+    expect(lastUser).toMatch(/\[World state now[\s\S]*\[Study\] people: [^;]*Lydia/);
+    // Earlier turns in the history carry no state block.
+    const earlier = (gmCalls.at(-1)!.body.messages as { role: string; content: string }[]).slice(0, -1).map((m) => m.content).join('\n');
+    expect(earlier).not.toContain('[World state now');
+    expect(e.storyLog()).toContain('scribe applied: {"op":"move","who":"lydia","to":"study"}');
+    expect(e.storyLog()).toContain('scribe rejected');
+  });
+});
+
+describe('state ledger', () => {
+  const f2 = loadScenarios('scenarios').find((s) => s.id === 'f2-crestia')!;
+  const fresh = () => {
+    const def = worldDefOf(f2);
+    return new WorldView(def, initialState(def));
+  };
+
+  it('records what the passage says where the rules would refuse it', () => {
+    const rules = fresh();
+    // Two rooms away: the rules refuse the move, the ledger follows the story.
+    expect(applyPatch(rules, { op: 'move', who: 'gregor', to: 'nave' }).ok).toBe(false);
+    const v = fresh();
+    expect(applyLedger(v, { op: 'move', who: 'gregor', to: 'nave' }).ok).toBe(true);
+    expect(v.locationOf('gregor')).toBe('nave');
+    // Mira is in the shop; the passage has Aniel take the chocolates from her.
+    expect(applyLedger(v, { op: 'take', who: 'aniel', item: 'chocolates' }).ok).toBe(true);
+    expect(v.itemHolder('chocolates')).toBe('aniel');
+    expect(applyLedger(v, { op: 'give', who: 'aniel', item: 'chocolates', to: 'nao' }).ok).toBe(true);
+    expect(v.itemHolder('chocolates')).toBe('nao');
+    // The locked cabinet opens without the keyring at hand; the codex inside can then be put elsewhere.
+    expect(applyLedger(v, { op: 'open', who: 'nao', target: 'cabinet' }).ok).toBe(true);
+    expect(v.state.itemFlags.cabinet).toMatchObject({ closed: false, locked: false });
+    expect(applyLedger(v, { op: 'put', who: 'nao', item: 'codex' }).ok).toBe(true);
+    expect(v.itemLocation('codex')).toBe('nave');
+    // A door named by a far room with a single door: the study's door to the vestry.
+    expect(applyLedger(v, { op: 'close', who: 'nao', target: 'study' }).ok).toBe(true);
+    expect(applyLedger(v, { op: 'lock', who: 'aniel', target: 'vestry' }).ok).toBe(true);
+    expect(v.door('nave', 'vestry')?.state).toBe('locked');
+  });
+
+  it('drops only references to things that do not exist', () => {
+    const v = fresh();
+    expect(applyLedger(v, { op: 'move', who: 'aniel', to: 'Atlantis' })).toMatchObject({ ok: false, failure: 'resolve' });
+    expect(applyLedger(v, { op: 'take', who: 'nobody', item: 'bible' }).ok).toBe(false);
+    expect(applyLedger(v, { op: 'take', who: 'aniel', item: 'cabinet' }).ok).toBe(false);
+    expect(applyLedger(v, { op: 'put', who: 'aniel', item: 'bible', into: 'bible' }).ok).toBe(false);
+    expect(v.locationOf('aniel')).toBe('nave');
+    expect(v.itemHolder('bible')).toBe('aniel');
+  });
+});
+
+describe('perceived state view', () => {
+  it('shows what the player perceives and where the others are, not hidden things', () => {
+    const f1 = loadScenarios('scenarios').find((s) => s.id === 'f1-wakefield')!;
+    const def = worldDefOf(f1);
+    const v = new WorldView(def, initialState(def));
+    applyLedger(v, { op: 'move', who: 'lydia', to: 'archive' });
+    const text = describePerceived(v);
+    expect(text).toContain('Detective Hale is in Great Hall. With them: Edgar.');
+    expect(text).toContain('Elsewhere, unseen by Detective Hale: Lydia — Archive.');
+    // The cabinet's letters and the key in Edgar's pocket stay out of the block.
+    expect(text).not.toMatch(/letters|Last Will|archive key/);
+  });
+});

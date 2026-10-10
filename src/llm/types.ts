@@ -35,6 +35,8 @@ export interface ModelSpec {
   structured?: StructuredMode;
   /** Context window in tokens, used by budgets. */
   contextWindow?: number;
+  /** Body fields sent with every request to this model (e.g. OpenRouter `reasoning: {enabled: false}`); request `params.extra` wins. */
+  extraBody?: Record<string, unknown>;
 }
 
 export interface ProviderConfig {
@@ -55,6 +57,10 @@ export interface ProviderConfig {
    */
   transport?: 'http' | 'queue';
   queueDir?: string;
+  /** usage.cost of the response is the real price (OpenRouter); preferred over the price table. */
+  reportsCost?: boolean;
+  /** Extra body fields sent with every request (e.g. OpenRouter `usage: {include: true}`). */
+  extraBody?: Record<string, unknown>;
 }
 
 export interface Usage {

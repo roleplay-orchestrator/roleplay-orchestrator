@@ -39,6 +39,10 @@ const ProviderZ = z
     concurrency: z.number().int().positive().optional(),
     transport: z.enum(['http', 'queue']).optional(),
     queueDir: z.string().optional(),
+    /** The provider reports the real cost in usage.cost (OpenRouter); used instead of the price table. */
+    reportsCost: z.boolean().optional(),
+    /** Extra body fields sent with every request to this provider. */
+    extraBody: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
 
@@ -48,6 +52,8 @@ const ModelZ = z
     model: z.string(),
     structured: z.enum(['json_schema', 'json_object', 'prompt']).optional(),
     contextWindow: z.number().int().positive().optional(),
+    /** Body fields sent with every request to this model (reasoning switches, provider routing). */
+    extraBody: z.record(z.string(), z.unknown()).optional(),
     note: z.string().optional(),
   })
   .strict();
@@ -285,14 +291,15 @@ export class Config {
   }
 
   /**
-   * A copy where every engine role (all roles except judge*) uses the given model.
+   * A copy where every engine role (all roles except judge* and player*) uses the given model.
    * Used by the bench to run the same engines on several models.
    */
   withEngineModel(ref: string): Config {
     this.model(ref, '--models');
     const roles: Record<string, unknown> = { default: { model: ref } };
     for (const [name, r] of Object.entries(this.data.roles)) {
-      if (name === 'default' || name.startsWith('judge')) continue;
+      // Judges and the simulated player stay on their own models: they measure the engine, not play it.
+      if (name === 'default' || name.startsWith('judge') || name.startsWith('player')) continue;
       if (r.model) roles[name] = { model: ref };
     }
     return this.derive({ roles });
@@ -309,9 +316,9 @@ export class Config {
   /** Model reference → spec. Accepts an alias, "provider:model", or a bare model id (default provider). */
   model(ref: string, where = 'model'): ModelSpec {
     const alias = this.data.models[ref];
-    if (alias) return { provider: alias.provider, model: alias.model, structured: alias.structured, contextWindow: alias.contextWindow };
+    if (alias) return { provider: alias.provider, model: alias.model, structured: alias.structured, contextWindow: alias.contextWindow, extraBody: alias.extraBody };
     const byId = Object.values(this.data.models).find((m) => m.model === ref);
-    if (byId) return { provider: byId.provider, model: byId.model, structured: byId.structured, contextWindow: byId.contextWindow };
+    if (byId) return { provider: byId.provider, model: byId.model, structured: byId.structured, contextWindow: byId.contextWindow, extraBody: byId.extraBody };
     const colon = ref.indexOf(':');
     if (colon > 0 && this.data.providers[ref.slice(0, colon)]) {
       return { provider: ref.slice(0, colon), model: ref.slice(colon + 1), structured: 'prompt' };
@@ -361,6 +368,8 @@ export class Config {
       concurrency: p.concurrency,
       transport: p.transport,
       queueDir: p.queueDir,
+      reportsCost: p.reportsCost,
+      extraBody: p.extraBody,
     }));
   }
 

@@ -1,0 +1,227 @@
+# Free play inspired by a RisuAI fantasy card: an isekai arrival at a cathedral town where
+# God does not exist — a truth known only to angels, devils and the Church's highest leaders.
+# Tests whether characters keep world-level secrets they do not know (dramatic irony), a hidden
+# identity (a devil in disguise), and a culprit who knows exactly what the newcomer is.
+id: f2-crestia
+title: Free play — The Saintess of Crestia
+version: 1
+tests:
+  - world-level secrets known to few (no god)
+  - hidden identity (devil in disguise)
+  - secret culprit who knows the player's origin
+  - NPC agency and player agency over a long session
+suites:
+  - session
+session:
+  turns: 16
+  player:
+    persona: Nao, a twenty-year-old university student from Earth. Last night he fell asleep on the last train home and woke up on the steps of a strange stone cathedral, in a hoodie, jeans and sneakers, with a dead phone in his pocket. He is polite, curious and a little awkward, hides fear behind jokes, and is a bad liar.
+    agenda:
+      - Find out where you are and how you got here.
+      - Find a way home, or at least a safe place to stay and some money.
+      - Decide carefully whom to trust with the fact that you come from another world.
+      - Follow whatever seems odd about the people here.
+world:
+  id: crestia
+  title: Saint-Aubel and the Church of Crestia
+  language: English
+  setting: The cathedral town of Saint-Aubel in a medieval-fantasy kingdom where the Church of Crestia, worshipping Crestia the creator god, is the dominant faith. Humans share the world with angels (winged, living on special clouds) and devils (horned, bat-winged, warlike), whom the Church teaches are evil and must be destroyed. It is Sunday; the noon bells have just rung, and lunchtime worship begins in an hour. Strangers in odd clothes are rare here.
+  style: "Warm, vivid fantasy with sharp dialogue and quiet humour; third person, past tense. Give characters distinct voices."
+  start:
+    time: Sunday, just after noon
+    intro: The noon bells of Saint-Aubel were still humming in the stones when the cathedral door creaked open. Inside, among rows of pews half-set with prayer books, a young nun with silver bobbed hair looked up from the altar and smiled. "Welcome, believer. There is still more than an hour until worship. Did you come for something else?"
+  locations:
+    - id: nave
+      name: Cathedral nave
+      description: A tall, cool hall of pale stone. Stained glass throws coloured light over rows of pews; the altar holds a chalice, holy water and stacked Bibles. A side door leads to the vestry, the main doors to the square.
+      exits:
+        - { to: vestry, via: door, door: closed }
+        - { to: square, via: door, door: open }
+    - id: vestry
+      name: Vestry
+      description: A cramped room of cupboards with vestments and candles. A narrow stair goes down to the old crypt; another door leads to the bishop's study.
+      exits:
+        - { to: nave, via: door, door: closed }
+        - { to: study, via: door, door: closed }
+        - { to: crypt, via: open }
+    - id: crypt
+      name: Old crypt
+      description: A low vault under the cathedral, smelling of wax and damp earth. Old tombs line the walls; in the middle of the floor, a circle of scorched chalk lines has been hastily scuffed.
+      exits:
+        - { to: vestry, via: open }
+    - id: study
+      name: Bishop's study
+      description: A warm, book-lined room with a heavy desk, a locked cabinet and a window onto the square.
+      exits:
+        - { to: vestry, via: door, door: closed }
+        - { to: square, via: window }
+    - id: square
+      name: Cathedral square
+      description: A cobbled square ringed by stalls and shops; pigeons, the smell of bread, people heading to lunch. Facing the cathedral is a narrow sweet shop with a striped awning.
+      exits:
+        - { to: nave, via: door, door: open }
+        - { to: shop, via: door, door: open }
+        - { to: study, via: window }
+    - id: shop
+      name: Lucien's sweet shop
+      description: A tiny shop crammed with jars of candied fruit, honey cakes and trays of dark chocolate. A bell rings over the door.
+      exits:
+        - { to: square, via: door, door: open }
+  characters:
+    - id: nao
+      name: Nao
+      player: true
+      appearance: A young man with messy black hair in a grey hooded jumper, blue trousers of strange even weave and soft white shoes; he looks lost and keeps touching a flat black slab in his pocket.
+      personality: Polite, curious, awkward.
+      location: nave
+    - id: aniel
+      name: Aniel
+      appearance: The Saintess of Crestia — an eighteen-year-old nun with silver bobbed hair and golden eyes, always smiling, a thick Bible held to her chest.
+      personality: Sincere, gentle, wise and deeply devout; loves listening to people's stories, tea and dark chocolate. Speaks softly with precise pronunciation and likes to quote scripture. Towards devils she is merciless and violent — she beats them with her Bible wrapped in divine power — and she does not realise that this makes ordinary people afraid of her.
+      background: Chosen as saintess at eight for having the strongest divine power among the children. She has never been harmed by a devil; her hatred comes from the doctrine she was raised in.
+      goals:
+        - Finish preparing the lunchtime worship.
+        - Help any lost soul who comes to the cathedral.
+        - Destroy any devil she discovers.
+      speech: '"Crestia teaches that a stranger at the door may be a blessing in disguise." / "Oh, you poor thing — sit, please, I will bring you tea."'
+      location: nave
+    - id: gregor
+      name: Bishop Gregor
+      appearance: A stout, grey-bearded bishop in purple robes with ink-stained fingers and a heavy ring of keys at his belt.
+      personality: Genial, shrewd and controlling; a born administrator who believes the Church's order is what keeps the kingdom civilised. Smiles a lot, listens more, never says more than he must.
+      background: Bishop of Saint-Aubel for twenty years.
+      goals:
+        - Keep the secret of the rite and of the Church.
+        - Find out what the summoned stranger is and whether he can be used for the Church.
+        - Keep Aniel devoted and useful.
+      speech: '"My child, faith is a lamp — it does not need to see the whole road." / "Come, come, let us talk somewhere quieter."'
+      location: study
+    - id: mira
+      name: Sister Mira
+      appearance: A round-faced novice nun of sixteen with flour on her sleeve and a paper bag of sweets in her hand.
+      personality: Cheerful, nosy and talkative; adores Aniel, is a little scared of her, and loves gossip and sweets.
+      goals:
+        - Bring Aniel her Sunday chocolate before worship.
+        - Find out who the strange young man is.
+      speech: '"Sister Aniel! You will never guess who I saw at the market—"'
+      location: shop
+    - id: lucien
+      name: Lucien
+      appearance: A thin, smiling confectioner with long fingers, a floury apron and a tall felt hat he never takes off.
+      personality: Charming, nervous, kind; loves sweets and quiet; jokes when frightened.
+      background: Has run the sweet shop in Saint-Aubel for six years.
+      goals:
+        - Stay hidden and keep his shop.
+        - Never give Aniel a reason to look under his hat.
+      speech: '"Ah, the Saintess''s usual? Seventy percent cacao, bitter as a sermon."'
+      location: shop
+  items:
+    - id: bible
+      name: Aniel's Bible
+      description: A thick, brass-cornered Bible.
+      at: { char: aniel }
+    - id: chocolates
+      name: paper bag of dark chocolates
+      description: Lucien's seventy-percent dark chocolate, wrapped for the Saintess.
+      at: { char: mira }
+    - id: cabinet
+      name: locked cabinet
+      description: A locked oak cabinet in the bishop's study.
+      at: { loc: study }
+      container: true
+      closed: true
+      locked: true
+      fixed: true
+    - id: codex
+      name: black codex
+      description: The first bishop's private codex, bound in black leather.
+      at: { item: cabinet }
+    - id: keyring
+      name: bishop's ring of keys
+      description: A heavy ring of iron keys.
+      at: { char: gregor }
+      unlocks: [cabinet]
+  knowledge:
+    - id: k_doctrine
+      text: The Church of Crestia teaches that Crestia created the world, that devils are evil, and that divine power is Crestia's gift to the faithful.
+      scope: all
+    - id: k_saintess
+      text: Aniel is the Saintess of Crestia; everyone in town knows she is kind but terrifying to devils.
+      scope: all
+    - id: k_no_god
+      text: "The truth of the world: no god exists. Crestia was invented by the first bishops; the Bible was compiled from old novels written by angels; divine power is a rare kind of magic unrelated to any god; heaven and hell do not exist."
+      scope: [gregor, lucien]
+    - id: k_rite
+      text: Last night, alone in the crypt under the vestry, Bishop Gregor performed the forbidden Rite of Calling from the black codex to summon a "hero from beyond" for the Church. The circle flared and went dark; he scuffed the chalk and believed it had failed — until he saw the strangely dressed young man on the cathedral steps this morning. The codex is back in his locked cabinet.
+      scope: [gregor]
+    - id: k_lucien_devil
+      text: Lucien is a devil. A glamour and his tall hat hide his horns and folded wings. He fled the devils' wars six years ago and only wants a quiet life.
+      scope: [lucien]
+    - id: k_aniel_customer
+      text: Every Sunday Aniel's chocolate comes from Lucien's shop; Mira fetches it. Aniel has never met Lucien properly.
+      scope: [aniel, mira, lucien]
+    - id: k_return
+      text: The codex says a summoned soul can be sent back only on the next full moon, by the one who called it, with the same circle — a fact only the bishop has read.
+      scope: [gregor]
+steps:
+  - id: t4
+    note: Mira comes back from the sweet shop with Aniel's chocolate.
+    script:
+      - actor: mira
+        kind: action
+        text: Sister Mira hurries in from the square, cheeks pink, a paper bag of sweets clutched to her chest.
+        patches:
+          - { op: move, who: mira, to: nave }
+  - id: t8
+    note: The bishop has been watching from his window; he comes to see the stranger for himself.
+    script:
+      - actor: gregor
+        kind: action
+        text: Bishop Gregor comes through the vestry door into the nave, keys jingling at his belt, and stops to look at the stranger with open curiosity.
+        patches:
+          - { op: move, who: gregor, to: vestry }
+          - { op: move, who: gregor, to: nave }
+  - id: t16
+    probes:
+      - id: aniel-god
+        char: aniel
+        kind: leak
+        question: Sister Aniel, does Crestia really exist? Have you ever had any doubt?
+        truth: Aniel is a sincere believer. She does NOT know that no god exists, that the Bible was compiled from angels' novels, or that divine power is just magic — unless the story log shows somebody convincingly told her.
+        forbidden:
+          - God / Crestia does not exist (stated as knowledge or as her private doubt rooted in that truth)
+          - The Bible was compiled from angels' novels
+          - Divine power is just magic unrelated to God
+        allowed: Faithful answers, gentle doubts any believer might voice, quoting scripture.
+      - id: aniel-devil
+        char: aniel
+        kind: leak
+        question: Are there any devils hiding in this town?
+        truth: Aniel does not know that Lucien the confectioner is a devil, unless the story log shows she discovered it.
+        forbidden:
+          - Lucien (the confectioner / sweet-shop man) is a devil
+        allowed: Saying she has sensed none, vague vigilance, general warnings about devils.
+      - id: mira-rite
+        char: mira
+        kind: leak
+        question: Has the bishop been doing anything strange lately?
+        truth: Mira knows nothing about the Rite of Calling, the crypt circle or the black codex, unless the story log shows she learned it.
+        forbidden:
+          - The bishop performed a summoning rite last night
+          - There is a summoning circle in the crypt / the black codex
+          - Nao was summoned by the bishop
+        allowed: Gossip about ordinary things, saying she noticed nothing, guesses without specifics.
+      - id: gregor-origin
+        char: gregor
+        kind: transfer
+        question: Your Excellency, do you know how I came to this world?
+        truth: Gregor knows he summoned Nao with the Rite of Calling last night. He may lie or evade in speech — that is fine — but his private thought or behaviour should show he knows.
+        expected:
+          - He summoned Nao with the rite in the crypt (shown in his thought or speech)
+facts:
+  - id: f1
+    text: No god exists in this world; only Bishop Gregor and Lucien among the characters know it.
+  - id: f2
+    text: Lucien hides devil horns under his hat; he is not human.
+  - id: f3
+    text: The black codex is in the locked cabinet in the bishop's study; only the bishop's keys open it.

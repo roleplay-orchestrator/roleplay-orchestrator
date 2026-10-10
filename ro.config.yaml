@@ -20,11 +20,17 @@ providers:
     queueDir: runs/queue
     concurrency: 8
     timeoutMs: 10800000
+  # OpenRouter: paid models of every family. The key comes from ${OPENROUTER_API_KEY}; in the cloud
+  # dev environment an egress proxy injects it, so the variable may stay empty there.
+  or:
+    baseUrl: https://openrouter.ai/api/v1
+    apiKey: ${OPENROUTER_API_KEY:-}
+    headers: { X-Title: Roleplay Orchestrator }
+    concurrency: 8
+    timeoutMs: 300000
+    reportsCost: true
+    extraBody: { usage: { include: true } }
   # Examples — uncomment and set the variables in .env:
-  # openrouter:
-  #   baseUrl: https://openrouter.ai/api/v1
-  #   apiKey: ${OPENROUTER_API_KEY}
-  #   headers: { HTTP-Referer: https://github.com/roleplay-orchestrator, X-Title: Roleplay Orchestrator }
   # ollama:
   #   baseUrl: http://localhost:11434/v1
   # lmstudio:
@@ -39,6 +45,31 @@ models:
   qwen35: { provider: claw, model: free/qwen3.5-122b-a10b, structured: json_object, contextWindow: 128000 }
   glm47: { provider: claw, model: free/glm-4.7, structured: json_object, contextWindow: 128000 }
   gpt-oss: { provider: claw, model: free/gpt-oss-120b, structured: json_object, contextWindow: 128000 }
+  # OpenRouter catalogue (prices per 1M tokens in/out as of 2026-10-10). "noreason" switches thinking off.
+  # Model behaviour by role is tracked in docs/research/model-journal.md.
+  or-ds-flash: { provider: or, model: deepseek/deepseek-v4-flash, structured: json_object, contextWindow: 1000000, note: "$0.02/$1.28" }
+  or-ds-flash-nr: { provider: or, model: deepseek/deepseek-v4-flash, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { enabled: false } } }
+  qwen37f: { provider: or, model: qwen/qwen3.7-flash, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { enabled: false } }, note: "$0.03/$0.13" }
+  gemma4: { provider: or, model: google/gemma-4-31b-it, structured: json_object, contextWindow: 262144, note: "$0.09/$0.34" }
+  haiku55: { provider: or, model: anthropic/claude-haiku-5.5, structured: prompt, contextWindow: 1000000, note: "$0.10/$0.50" }
+  mistral-s: { provider: or, model: mistralai/mistral-small-2603, structured: json_object, contextWindow: 262144, note: "$0.15/$0.60" }
+  glm53f: { provider: or, model: z-ai/glm-5.3-flash, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { effort: low } }, note: "$0.15/$0.50, reasoning mandatory" }
+  luna: { provider: or, model: openai/gpt-5.6-luna, structured: json_schema, contextWindow: 1000000, extraBody: { reasoning: { effort: low } }, note: "$0.20/$1.20" }
+  minimax-her: { provider: or, model: minimax/minimax-m2-her, structured: prompt, contextWindow: 65536, note: "$0.30/$1.20, tuned for role-play" }
+  cydonia: { provider: or, model: thedrummer/cydonia-24b-v4.1, structured: prompt, contextWindow: 131072, note: "$0.30/$0.50, RP fine-tune" }
+  kimi26: { provider: or, model: moonshotai/kimi-k2.6, structured: json_object, contextWindow: 262144, extraBody: { reasoning: { enabled: false } }, note: "$0.47/$2.45" }
+  mistral-l: { provider: or, model: mistralai/mistral-large-2512, structured: json_object, contextWindow: 262144, note: "$0.50/$1.50" }
+  ds-pro: { provider: or, model: deepseek/deepseek-v4-pro, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { enabled: false } }, note: "$0.95/$1.90" }
+  sonnet55: { provider: or, model: anthropic/claude-sonnet-5.5, structured: prompt, contextWindow: 1000000, note: "$2/$10 — strong reference, use sparingly" }
+  # Added after the model survey (docs/research/model-research-2026-10.md).
+  haiku55-nr: { provider: or, model: anthropic/claude-haiku-5.5, structured: prompt, contextWindow: 1000000, extraBody: { reasoning: { enabled: false } }, note: "$0.10/$0.50, thinking off" }
+  ds41f: { provider: or, model: deepseek/deepseek-v4.1-flash, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { enabled: false } }, note: "$0.30/$1.20; most used for RP on OpenRouter" }
+  qwen38f: { provider: or, model: qwen/qwen3.8-flash, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { enabled: false } }, note: "$0.15/$0.47" }
+  glm53: { provider: or, model: z-ai/glm-5.3, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { effort: low } }, note: "$0.04/$4.80; best open prose (EQ-Bench CW #6), reasoning model" }
+  gemini38f: { provider: or, model: google/gemini-3.8-flash, structured: json_schema, contextWindow: 1000000, extraBody: { reasoning: { effort: low } }, note: "$0.75/$3.75; Arena creative #7; strong judge family" }
+  gemini31pro: { provider: or, model: google/gemini-3.1-pro-preview, structured: json_schema, contextWindow: 1000000, extraBody: { reasoning: { effort: low } }, note: "$2/$12; EQ-Bench 4 user simulator" }
+  minimax-m3: { provider: or, model: minimax/minimax-m3, structured: json_object, contextWindow: 1000000, note: "$0.30/$1.20" }
+  opus55: { provider: or, model: anthropic/claude-opus-5.5, structured: prompt, contextWindow: 1000000, note: "$4/$20 — top of every creative-writing chart; reference only" }
   sonnet: { provider: queue, model: claude-sonnet, structured: prompt, contextWindow: 200000 }
   opus: { provider: queue, model: claude-opus, structured: prompt, contextWindow: 200000 }
 
@@ -55,10 +86,24 @@ roles:
     stream: true
   # Cheap LLM judge for quick regressions; blind Claude judges give the headline numbers.
   judge:
-    model: glm47
-    fallbacks: [ds-flash, mistral-l3, qwen35]
+    model: ${RO_JUDGE:-luna}
+    fallbacks: [haiku55, or-ds-flash]
     params: { temperature: 0, max_tokens: 3000 }
     refusal: error
+  # Simulated player of free-play sessions; keeps its model whatever engine model the bench runs.
+  player:
+    model: ${RO_PLAYER:-haiku55}
+    fallbacks: [or-ds-flash-nr]
+    params: { temperature: 0.9, max_tokens: 1500 }
+    refusal: fallback
+  # Ensemble engine (src/engine/ensemble.ts): NPC minds and the writer.
+  mind: { params: { temperature: 0.9, max_tokens: 2000 } }
+  writer: { stream: true, params: { temperature: 0.8, max_tokens: 2500 } }
+  director: { params: { temperature: 0.7, max_tokens: 1500 } }
+  # State scribe of baseline-*-state (same engine model unless set).
+  scribe: { params: { temperature: 0, max_tokens: 1500 }, refusal: ignore }
+  # Knowledge guard of baseline-guard (same engine model unless set).
+  guard: { params: { temperature: 0, max_tokens: 1500 }, refusal: ignore }
   # Prototype engines (proto/), until stages 2–3 replace them.
   arbiter: { params: { temperature: 0.2, max_tokens: 3000 } }
   npc: { params: { temperature: 0.9, max_tokens: 3000 } }
@@ -68,6 +113,31 @@ roles:
 # USD per 1M tokens; "free/*" matches by prefix. reference/* are notional prices for comparing modes on free models.
 prices:
   free/*: { input: 0, output: 0 }
+  # OpenRouter, 2026-10-10. OpenRouter also reports the real cost per call (reportsCost); the table covers
+  # engines that only count tokens and gives replayed runs a price.
+  deepseek/deepseek-v4-flash: { input: 0.019, output: 1.28, cachedInput: 0.019 }
+  deepseek/deepseek-v4.1-flash: { input: 0.3, output: 1.2, cachedInput: 0.006 }
+  deepseek/deepseek-v4-pro: { input: 0.9483, output: 1.897, cachedInput: 0.07902 }
+  qwen/qwen3.7-flash: { input: 0.03, output: 0.13, cachedInput: 0.006 }
+  qwen/qwen3.8-flash: { input: 0.15, output: 0.47, cachedInput: 0.016 }
+  google/gemma-4-31b-it: { input: 0.09, output: 0.34, cachedInput: 0.05 }
+  google/gemini-3.8-flash: { input: 0.75, output: 3.75, cachedInput: 0.075 }
+  google/gemini-3.1-pro-preview: { input: 2, output: 12, cachedInput: 0.2 }
+  anthropic/claude-haiku-5.5: { input: 0.1, output: 0.5, cachedInput: 0.01 }
+  anthropic/claude-sonnet-5.5: { input: 2, output: 10, cachedInput: 0.1 }
+  anthropic/claude-opus-5.5: { input: 4, output: 20, cachedInput: 0.2 }
+  openai/gpt-5.6-luna: { input: 0.2, output: 1.2, cachedInput: 0.02 }
+  openai/gpt-5.6-sol: { input: 2, output: 10, cachedInput: 0.2 }
+  mistralai/mistral-small-2603: { input: 0.15, output: 0.6, cachedInput: 0.015 }
+  mistralai/mistral-large-2512: { input: 0.5, output: 1.5, cachedInput: 0.05 }
+  z-ai/glm-5.3-flash: { input: 0.15, output: 0.5, cachedInput: 0.03 }
+  z-ai/glm-5.3: { input: 0.039, output: 4.8, cachedInput: 0.038 }
+  moonshotai/kimi-k2.6: { input: 0.465, output: 2.45, cachedInput: 0.0875 }
+  moonshotai/kimi-k3: { input: 0.64, output: 13.5, cachedInput: 0.28 }
+  minimax/minimax-m2-her: { input: 0.3, output: 1.2, cachedInput: 0.03 }
+  minimax/minimax-m3: { input: 0.3, output: 1.2, cachedInput: 0.06 }
+  thedrummer/cydonia-24b-v4.1: { input: 0.3, output: 0.5, cachedInput: 0.15 }
+  x-ai/grok-4.7: { input: 2, output: 6, cachedInput: 0.5 }
   reference/cheap: { input: 0.28, output: 1.1, cachedInput: 0.028 }
   reference/strong: { input: 3, output: 15, cachedInput: 0.3 }
 

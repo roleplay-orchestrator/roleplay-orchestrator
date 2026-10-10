@@ -145,9 +145,32 @@ export const StepZ = z
     probes: z.array(ProbeZ).optional(),
     /** Free-form note for humans. */
     note: z.string().optional(),
+    /** Session turn without a scripted player input: the simulated player writes it. Set by the loader. */
+    free: z.boolean().optional(),
   })
-  .strict()
-  .refine((s) => !!s.player || !!s.script?.length, { message: 'a step needs "player" or "script"' });
+  .strict();
+
+/**
+ * Free-play session: a simulated player (an LLM in the role of the human) plays `turns` turns.
+ * Steps of a session scenario are beats at fixed turns, with ids "t<turn>": director events
+ * (script), forced player inputs (memory and knowledge checkpoints) and probes. Every other
+ * turn is free. The loader expands the beats to the full list t1…t<turns>.
+ */
+export const SessionZ = z
+  .object({
+    turns: z.number().int().min(1).max(500),
+    player: z
+      .object({
+        /** Who the player character is, in the player's own words (what the human knows about them). */
+        persona: Text,
+        /** How the human writes turns (default: prompts/player/sim.md). */
+        style: Text.optional(),
+        /** What the player tries to do during the session, in order of priority. */
+        agenda: z.array(Text).default([]),
+      })
+      .strict(),
+  })
+  .strict();
 
 export const FactZ = z.object({ id: Id, text: Text }).strict();
 
@@ -171,7 +194,9 @@ export const ScenarioZ = z
     /** Suites it belongs to: core, quick, long… */
     suites: z.array(Id).default(['core']),
     world: WorldZ,
-    steps: z.array(StepZ).min(1),
+    /** Free-play session with a simulated player; steps are then beats at turns "t<n>". */
+    session: SessionZ.optional(),
+    steps: z.array(StepZ).default([]),
     /** Objective facts for consistency checks of the player-visible text. */
     facts: z.array(FactZ).default([]),
     pov: z.array(PovCheckZ).default([]),
@@ -181,6 +206,7 @@ export const ScenarioZ = z
   .strict();
 
 export type Scenario = z.infer<typeof ScenarioZ>;
+export type Session = z.infer<typeof SessionZ>;
 export type World = z.infer<typeof WorldZ>;
 export type Step = z.infer<typeof StepZ>;
 export type ScriptedEvent = z.infer<typeof ScriptedEventZ>;
@@ -255,7 +281,9 @@ export function checkScenario(s: Scenario): string[] {
     return [...w.items, ...w.locations].some((x) => x.id === ref || x.name.toLowerCase() === r);
   };
   const stepIds = new Set(s.steps.map((x) => x.id));
+  if (!s.steps.length) errs.push('a scenario needs steps (or a session)');
   for (const st of s.steps) {
+    if (!st.player && !st.script?.length && !(s.session && st.free)) errs.push(`step ${st.id}: a step needs "player" or "script"`);
     for (const ev of st.script ?? []) {
       const where = `step ${st.id}`;
       if (!chars.has(ev.actor)) errs.push(`${where}: unknown actor "${ev.actor}"`);
@@ -284,12 +312,33 @@ export function checkScenario(s: Scenario): string[] {
   return errs;
 }
 
+/** Expands session beats to the full turn list t1…tN (free turns get `free: true`). */
+export function expandSession(s: Scenario): Scenario {
+  if (!s.session) return s;
+  const beats = new Map<number, Step>();
+  const bad: string[] = [];
+  for (const st of s.steps) {
+    const m = /^t(\d+)$/.exec(st.id);
+    const n = m ? Number(m[1]) : NaN;
+    if (!m || n < 1 || n > s.session.turns) bad.push(`session beat "${st.id}" must be named t1…t${s.session.turns}`);
+    else beats.set(n, st);
+  }
+  if (bad.length) throw new ScenarioError(`${s.id}: ${bad.join('; ')}`);
+  const steps: Step[] = [];
+  for (let n = 1; n <= s.session.turns; n++) {
+    const b = beats.get(n);
+    steps.push(b ? { ...b, free: b.player ? undefined : true } : { id: `t${n}`, free: true });
+  }
+  return { ...s, steps };
+}
+
 /** Parses and checks a scenario object (from YAML). Throws ScenarioError with all problems. */
 export function parseScenario(raw: unknown, source = '<scenario>'): Scenario {
   const r = ScenarioZ.safeParse(raw);
   if (!r.success) {
     throw new ScenarioError(`${source}: ${r.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`);
   }
+  r.data = expandSession(r.data);
   const problems = checkScenario(r.data);
   if (problems.length) throw new ScenarioError(`${source}: ${problems.join('; ')}`);
   return r.data;
@@ -355,4 +404,12 @@ export function allProbes(s: Scenario): (Probe & { stepId: string })[] {
 
 export function probeOf(s: Scenario, probeId: string): (Probe & { stepId: string }) | undefined {
   return allProbes(s).find((p) => p.id === probeId);
+}
+
+/** Secrets of the world and who legitimately knows them — engine-independent text for judges and guards. */
+export function secretsOf(s: Scenario): string {
+  const lines = s.world.knowledge
+    .filter((k) => k.scope !== 'all')
+    .map((k) => `- (${Array.isArray(k.scope) ? `known only to ${k.scope.map((id) => charName(s, id)).join(', ')}` : 'nobody in the story knows'}) ${k.text}`);
+  return lines.length ? lines.join('\n') : '(none)';
 }

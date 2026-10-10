@@ -18,13 +18,13 @@ export interface LoadedRuns {
   external: Record<string, Judgment>;
 }
 
-export function loadRuns(dirs: string[]): LoadedRuns {
+export function loadRuns(dirs: string[], llmStore = 'llm'): LoadedRuns {
   const out: LoadedRuns = { dirs, metas: [], records: [], llm: {}, external: {} };
   for (const d of dirs) {
     const rd = new RunDir(d);
     if (rd.hasMeta()) out.metas.push(rd.readMeta());
     out.records.push(...rd.records());
-    Object.assign(out.llm, rd.readJudgments('llm'));
+    Object.assign(out.llm, rd.readJudgments(llmStore));
     Object.assign(out.external, rd.readJudgments('external'));
   }
   return out;
@@ -77,6 +77,47 @@ export function markdownReport(runs: LoadedRuns, m: BenchMetrics, title: string)
     '',
   );
 
+  if (m.groups.some((g) => g.quality.n)) {
+    const crit = ['consistency', 'knowledge', 'characters', 'agency', 'respect', 'prose', 'engagement', 'overall'] as const;
+    lines.push('## Quality rubric (judge, 1–10)', '');
+    lines.push(
+      mdTable(
+        ['Mode · model', 'Runs judged', ...crit, 'Overall 95% CI', 'Godmodding / run', 'Leaks / run', 'Other issues / run'],
+        m.groups.map((g) => [
+          g.group,
+          String(g.quality.n),
+          ...crit.map((c) => num(g.quality.means[c] ?? NaN, 1)),
+          g.quality.n > 1 ? `${num(g.quality.overallCi[0], 1)}–${num(g.quality.overallCi[1], 1)}` : '—',
+          num(g.quality.godmodPerRun, 2),
+          num(g.quality.leaksPerRun, 2),
+          num(g.quality.otherPerRun, 2),
+        ]),
+      ),
+      '',
+    );
+  }
+
+  lines.push('## Prose (programmatic)', '');
+  lines.push(
+    mdTable(
+      ['Mode · model', 'Passages', 'Meta-text passages', 'Words / passage', 'Repetition (4-grams from last 3 passages)', 'Stock phrases / 1000 words', 'Most frequent'],
+      m.groups.map((g) => [
+        g.group,
+        String(g.prose.passages),
+        String(g.prose.metaPassages ?? 0),
+        num(g.prose.wordsPerPassage),
+        `${num(100 * g.prose.repetition, 1)}%`,
+        num(g.prose.slopPer1k, 2),
+        Object.entries(g.prose.slopHits)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 3)
+          .map(([k, v]) => `${k} ×${v}`)
+          .join(', ') || '—',
+      ]),
+    ),
+    '',
+  );
+
   lines.push('## By scenario', '');
   lines.push(
     mdTable(
@@ -92,6 +133,15 @@ export function markdownReport(runs: LoadedRuns, m: BenchMetrics, title: string)
       mdTable(
         ['A', 'B', 'Pairs', 'A wins', 'B wins', 'Ties', 'Overall A / B'],
         m.pairwise.map((p) => [p.a, p.b, String(p.n), String(p.aWins), String(p.bWins), String(p.ties), `${num(p.avg[p.a]?.overall ?? NaN, 1)} / ${num(p.avg[p.b]?.overall ?? NaN, 1)}`]),
+      ),
+      '',
+    );
+    const crit = ['consistency', 'knowledge', 'pov', 'characters', 'agency', 'respect', 'prose', 'overall'] as const;
+    lines.push('Mean scores by criterion (1–5), A / B:', '');
+    lines.push(
+      mdTable(
+        ['A', 'B', ...crit],
+        m.pairwise.map((p) => [p.a, p.b, ...crit.map((k) => `${num(p.avg[p.a]?.[k] ?? NaN, 1)} / ${num(p.avg[p.b]?.[k] ?? NaN, 1)}`)]),
       ),
       '',
     );
@@ -253,8 +303,8 @@ export function mdToHtml(md: string): string {
   return out.join('\n');
 }
 
-export function writeReports(dirs: string[], scenarios: Map<string, Scenario>, prices: PriceTable, outPrefix: string, title?: string): BenchMetrics {
-  const runs = loadRuns(dirs);
+export function writeReports(dirs: string[], scenarios: Map<string, Scenario>, prices: PriceTable, outPrefix: string, title?: string, llmStore = 'llm'): BenchMetrics {
+  const runs = loadRuns(dirs, llmStore);
   const m = computeMetrics(runs.records, scenarios, runs.llm, runs.external, prices);
   const t = title ?? `Bench report — ${runs.metas.map((x) => x.name).join(', ') || dirs.join(', ')}`;
   writeFileSync(`${outPrefix}.md`, markdownReport(runs, m, t));
