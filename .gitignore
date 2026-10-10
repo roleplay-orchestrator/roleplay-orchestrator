@@ -4,6 +4,9 @@ node_modules/
 !.env.example
 ro.config.local.yaml
 data/
+# Data that belongs to the repository: vendored metric lists, research notes.
+!src/bench/data/
+!docs/research/data/
 coverage/
 dist/
 .DS_Store

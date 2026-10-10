@@ -248,6 +248,8 @@ export interface JudgeOptions {
   pairs?: PairMode;
   /** Only records of these scenarios. */
   scenarios?: string[];
+  /** Only pairs in which one side is this mode (e.g. each variant against a control). */
+  against?: string;
   /** Judgment store to write (default "llm"; other names keep verdicts of extra judges apart). */
   store?: string;
   log?: (line: string) => void;
@@ -264,7 +266,7 @@ export async function judgeWithLLM(dir: RunDir, scenarios: Map<string, Scenario>
     if (!s) continue;
     items.push(...itemsOf(r, s, deps.prompts));
   }
-  for (const [a, b] of pairsOf(records, opts.pairs ?? 'none')) {
+  for (const [a, b] of pairsOf(records, opts.pairs ?? 'none').filter(([x, y]) => !opts.against || x.mode === opts.against || y.mode === opts.against)) {
     const s = scenarios.get(a.scenario);
     // Both orders: LLM judges favour the first-shown text (A/A test: 10 of 12 for the first), so each pair is judged
     // as A/B and as B/A, and only a winner both orders agree on counts; otherwise it is a tie.
@@ -341,7 +343,7 @@ export function writePackets(
   dir: RunDir,
   scenarios: Map<string, Scenario>,
   prompts: PromptLibrary,
-  opts: { pairs?: PairMode; kinds?: ItemKind[]; seed?: number; scenarios?: string[]; modes?: string[] } = {},
+  opts: { pairs?: PairMode; kinds?: ItemKind[]; seed?: number; scenarios?: string[]; modes?: string[]; against?: string } = {},
 ): number {
   const records = dir
     .records()
@@ -372,7 +374,7 @@ export function writePackets(
     if (s) for (const it of itemsOf(r, s, prompts)) add(it, r.scenario);
   }
   let seed = opts.seed ?? Date.now();
-  for (const [a, b] of pairsOf(records, opts.pairs ?? 'none')) {
+  for (const [a, b] of pairsOf(records, opts.pairs ?? 'none').filter(([x, y]) => !opts.against || x.mode === opts.against || y.mode === opts.against)) {
     const s = scenarios.get(a.scenario);
     if (!s) continue;
     seed = (Math.imul(seed, 48271) + 11) >>> 0;

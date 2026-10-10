@@ -28,3 +28,26 @@ describe('meta-text', () => {
     expect(isMetaText('The rain kept on. "Let me through," Edgar said.')).toBe(false);
   });
 });
+
+describe('EQ-Bench slop score port', () => {
+  it('counts slop words, trigrams and not-X-but-Y contrasts like slop-score', async () => {
+    const { slopCounts } = await import('../src/bench/slop-score.ts');
+    const c = slopCounts('Her voice barely whisper. It was not fear, but something older. The candlelight flickered.');
+    expect(c.slopTrigrams).toBe(1);
+    expect(c.hits['flickered']).toBe(1);
+    expect(c.contrasts).toBe(1);
+    expect(slopCounts('He walked to the shop and bought bread.').slopWords + slopCounts('He walked to the shop and bought bread.').contrasts).toBe(0);
+  });
+
+  it('measures dashes, question endings and echo of the player input', async () => {
+    const { proseMetrics, endsWithQuestion, echoOf } = await import('../src/bench/prose.ts');
+    expect(endsWithQuestion('She waited. "Will you come with me?"')).toBe(true);
+    expect(endsWithQuestion('She waited. *What will you do?*')).toBe(true);
+    expect(endsWithQuestion('She left.')).toBe(false);
+    expect(echoOf('"You want to see the archive," she repeated. "You want to see the archive?"', 'I want to see the archive')).toBeGreaterThan(0.3);
+    const m = proseMetrics(['A door opened — slowly — and closed.', 'Who is there?'], 3, ['', 'Who is there']);
+    expect(m.questionEnds).toBe(0.5);
+    expect(m.dashesPer1k).toBeGreaterThan(0);
+    expect(m.echo).toBeGreaterThan(0);
+  });
+});

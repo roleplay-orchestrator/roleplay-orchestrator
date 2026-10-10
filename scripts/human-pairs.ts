@@ -3,8 +3,9 @@
  *   <out>/pairs.json  — what the page shows: pair id, scenario title, setting, transcripts A and B (no mode or model names);
  *   <out>/key.json    — pair id → which record is A and which is B (stays in the repository, never in the page).
  *
- *   npx tsx scripts/human-pairs.ts <run dir> <out dir> --pairs baseline:ensemble-i=3,baseline-guard:ensemble-i=3 [--seed 1]
+ *   npx tsx scripts/human-pairs.ts <run dir>[,<run dir>…] <out dir> --pairs baseline:ensemble-i=3,baseline-guard:ensemble-i=3 [--seed 1] [--turns 4]
  *
+ * --turns N keeps only the opening and the first N turns of each transcript (long sessions are too much to read).
  * Pairs come from the same scenario, model and run index; scenarios and models are spread out.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -19,14 +20,16 @@ const flag = (n: string): string | undefined => {
 };
 const spec = flag('pairs') ?? 'baseline:ensemble-i=3';
 let seed = Number(flag('seed') ?? 1);
+const turns = flag('turns');
 const [dir, out] = args;
 if (!dir || !out) throw new Error('usage: human-pairs.ts <run dir> <out dir> --pairs a:b=n,…');
 const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) % 1_000_000) / 1_000_000;
 
 const scenarios = new Map(loadScenarios('scenarios').map((s) => [s.id, s]));
-const records = new RunDir(dir).records().filter((r) => r.completed);
+const records = dir.split(',').flatMap((d) => new RunDir(d).records()).filter((r) => r.completed);
 const byKey = new Map(records.map((r) => [`${r.scenario}|${r.modelAlias}|${r.run}|${r.mode}`, r]));
-const text = (r: RunRecord) => r.transcript.map((e) => ({ kind: e.kind, text: e.text }));
+const within = (stepId: string) => !turns || stepId === 'start' || Number(stepId.replace(/^t/, '')) <= Number(turns);
+const text = (r: RunRecord) => r.transcript.filter((e) => within(e.stepId)).map((e) => ({ kind: e.kind, text: e.text }));
 
 const pairs: unknown[] = [];
 const key: Record<string, unknown> = {};

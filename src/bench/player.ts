@@ -15,7 +15,7 @@ import { playerOf, type Scenario } from './scenario.ts';
  * Default writing style, taken from the project owner's real Risu chats: literary third person,
  * past tense, actions as plain prose, speech in double quotes, thoughts in single quotes.
  */
-export const DEFAULT_PLAYER_STYLE = `Literary third person, past tense, about 60–200 words. Actions and body language are plain narrative prose (no asterisks). Spoken words are in double quotes: "Can you tell me... where I am?" Inner thoughts are in single quotes: 'What is this feeling?..' Show your character's feelings through small physical details. Hesitations and trailing ellipses are fine.`;
+export const DEFAULT_PLAYER_STYLE = `Literary third person, past tense, about 60–200 words. Actions are plain narrative prose (no asterisks). Spoken words are in double quotes: "Can you tell me where I am?" Inner thoughts are in single quotes: 'Where on earth is this?' Write like a person playing a character, not like a novelist: what your character does and says, and what they are after.`;
 
 export interface PlayerTurn {
   text: string;

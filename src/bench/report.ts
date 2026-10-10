@@ -118,6 +118,23 @@ export function markdownReport(runs: LoadedRuns, m: BenchMetrics, title: string)
     '',
   );
 
+  lines.push('## AI tics (programmatic)', '', 'EQ-Bench slop score on its scale (human writing: 6.9 slop words and 0.094 trigrams per 1000 words, 0.044 "not X, but Y" per 1000 characters); dashes per 1000 words (human fiction about 3); share of passages ending on a question; share of trigrams copied from the player\'s input.', '');
+  lines.push(
+    mdTable(
+      ['Mode · model', 'Slop words / 1k', 'Slop trigrams / 1k', 'Not X, but Y / 1k chars', 'Dashes / 1k words', 'Ends on a question', 'Echo of player input'],
+      m.groups.map((g) => [
+        g.group,
+        num(g.prose.slopWordsPer1k ?? 0, 2),
+        num(g.prose.slopTrigramsPer1k ?? 0, 3),
+        num(g.prose.contrastsPer1kChars ?? 0, 3),
+        num(g.prose.dashesPer1k ?? 0, 2),
+        `${num(100 * (g.prose.questionEnds ?? 0), 1)}%`,
+        `${num(100 * (g.prose.echo ?? 0), 1)}%`,
+      ]),
+    ),
+    '',
+  );
+
   lines.push('## By scenario', '');
   lines.push(
     mdTable(

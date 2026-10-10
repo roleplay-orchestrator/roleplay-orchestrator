@@ -13,7 +13,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "proto": "tsx proto/run.ts",
-    "bench": "tsx src/bench/cli.ts"
+    "bench": "tsx src/bench/cli.ts",
+    "serve": "tsx src/server/cli.ts",
+    "play": "tsx src/session/cli.ts",
+    "session": "tsx src/session/tool.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",

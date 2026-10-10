@@ -14,6 +14,7 @@ import type { LorebookEntry, RPCard } from '../cards/types.ts';
 import type { PromptLibrary } from '../prompts/library.ts';
 import { charName, playerOf, secretsOf, type Probe, type Scenario, type ScriptedEvent } from '../bench/scenario.ts';
 import { StateScribe, type ScribeMode } from './scribe.ts';
+import { countMessageTokens } from '../llm/cost.ts';
 import { Meter, registerEngine, renderTranscript, type Engine, type EngineContext, type ProbeOutput, type StepInput, type StepOutput, type TranscriptEntry } from './types.ts';
 
 /** Separates a private <plan>…</plan> block (also an unclosed one at the start) from the passage. */
@@ -180,18 +181,58 @@ export interface BaselineOptions {
   guard?: boolean;
   /** Private plan before each reply (<plan>…</plan>, stripped from the visible text): main prompt baseline.main-plan. */
   plan?: boolean;
+  /** Main prompt id instead of the default one (e.g. baseline.main-gm, the default GM of ADR-0009). */
+  main?: string;
+  /** baseline.main-gm: plan the open promises and appointments (default on). */
+  promises?: boolean;
+  /** baseline.main-gm: ask for a written plan (default) or only for silent consideration of the same points. */
+  writePlan?: boolean;
   /** State scribe: the world state is kept from the GM's passages (by the rules or as a ledger); the GM sees it each turn. */
   state?: ScribeMode;
   /** What the GM is shown of that state: everything, or what the player perceives plus where the others are. */
   stateView?: 'objective' | 'perceived';
   /** Prompt budget in tokens (context window − response); unlimited by default, as on large-context models. */
   maxContextTokens?: number;
+  /**
+   * Long-game memory, active from turn `from` (earlier requests are byte-identical to the plain engine, so a
+   * variant replays a recorded base session from the cache and branches there). The chat is split into an
+   * older part and the most recent `window` tokens (the split moves in chunks).
+   * No summary: the older part is dropped. 'dropped': it is dropped and a chronicler's running record of it
+   * opens the chat. 'recap': the full chat stays and the record of the older part goes into the current request.
+   * rolling: the chronicler folds the older part in chunks of about this many tokens, as a rolling summary does
+   * (otherwise everything older than the window at the branch goes in one call).
+   */
+  memory?: { from: number; window: number; summary?: 'dropped' | 'recap'; rolling?: number };
+  /** Style fragments appended to the main prompt, in order (prompts/style/<id>.md: length, plain, avoid, examples). */
+  style?: string[];
+  /** Mode name, when the options do not spell it (style experiments). */
+  name?: string;
+  /**
+   * Turn from which `main`/`style`/`promises` take effect; earlier turns use the plain plan prompt
+   * (baseline.main-plan), byte-identical to baseline-plan, so the variant branches from a recorded session.
+   */
+  promptFrom?: number;
+  /** Decide the reply size before each turn with a small call (role "sizer"); the word ranges are the owner's preference. */
+  sizer?: { short: string; medium: string; long: string };
 }
+
+/** Reply sizes the owner prefers (short reactions, ordinary turns, long descriptions). */
+export const OWNER_SIZES = {
+  short: 'two to four sentences, under 80 words: answer and stop',
+  medium: 'about 150-200 words',
+  long: 'up to 400 words, taking the room this moment needs',
+};
+const SizeZ = z.object({ size: z.enum(['short', 'medium', 'long']), why: z.string().nullish() });
+
+/** The recent part may grow this far past the window (a share of it) before older messages are moved out: one chronicler call per chunk. */
+const MEMORY_CHUNK = 0.4;
 
 export class BaselineEngine implements Engine {
   readonly mode: string;
   private readonly card: RPCard;
   private readonly mainPrompt: string;
+  /** Main prompt before `promptFrom` (see BaselineOptions.promptFrom). */
+  private readonly mainPromptBefore?: string;
   private readonly playerName: string;
   /** Chat history (no system part): first message, then user/assistant turns. */
   private history: ChatMessage[] = [];
@@ -199,17 +240,35 @@ export class BaselineEngine implements Engine {
   private readonly log: string[] = [];
   private last?: AssembledPrompt;
   private scribe?: StateScribe;
+  private turn = 0;
+  /** Long-game memory: history index where the recent part starts, how far the record covers, and the record. */
+  private recentFrom = 0;
+  private recordedTo = 0;
+  private record = '';
+  private probeView?: { turn: number; view: Promise<{ history: ChatMessage[]; block?: string }> };
+  /** The plan and the user message of the last step (the session store keeps them). */
+  lastPlan?: string;
+  lastSent?: string;
 
   constructor(
     private readonly scn: Scenario,
     private readonly ctx: EngineContext,
     private readonly opts: BaselineOptions = { card: 'gm' },
   ) {
-    this.mode = (opts.card === 'lore' ? 'baseline-lore' : 'baseline') + (opts.plan ? '-plan' : '') + (opts.state === 'rules' ? '-state' : opts.state === 'ledger' ? (opts.stateView === 'perceived' ? '-scene' : '-ledger') : '') + (opts.guard ? '-guard' : '');
+    this.mode = opts.name ?? (opts.card === 'lore' ? 'baseline-lore' : 'baseline') + (opts.plan ? '-plan' : '') + (opts.state === 'rules' ? '-state' : opts.state === 'ledger' ? (opts.stateView === 'perceived' ? '-scene' : '-ledger') : '') + (opts.memory ? (opts.memory.summary === 'dropped' ? '-sum' : opts.memory.summary === 'recap' ? '-recap' : '-win') : '') + (opts.guard ? '-guard' : '');
     if (opts.state) this.scribe = new StateScribe(scn, ctx, opts.state);
     this.playerName = playerOf(scn).name;
     const role = ctx.config.role('baseline');
-    this.mainPrompt = ctx.prompts.render(opts.plan ? 'baseline.main-plan' : (role.template ?? 'baseline.main'), { player: this.playerName }).text;
+    if (opts.promptFrom) this.mainPromptBefore = ctx.prompts.render('baseline.main-plan', { player: this.playerName }).text;
+    this.mainPrompt = [
+      ctx.prompts.render(opts.main ?? (opts.plan ? 'baseline.main-plan' : (role.template ?? 'baseline.main')), {
+        player: this.playerName,
+        promises: opts.promises !== false,
+        sizes: (opts.style ?? []).includes('size'),
+        writeplan: opts.writePlan !== false,
+      }).text,
+      ...(opts.style ?? []).map((id) => ctx.prompts.render(`style.${id}`, { player: this.playerName }).text),
+    ].join('\n\n');
     this.card = opts.card === 'lore' ? worldToLoreCard(scn, ctx.prompts) : worldToGmCard(scn, ctx.prompts);
   }
 
@@ -224,10 +283,11 @@ export class BaselineEngine implements Engine {
   }
 
   private assemble(history: ChatMessage[]): AssembledPrompt {
+    const before = this.mainPromptBefore !== undefined && this.turn < this.opts.promptFrom!;
     return assemblePrompt({
       card: this.card,
       userName: this.playerName,
-      mainPrompt: this.mainPrompt,
+      mainPrompt: before ? this.mainPromptBefore! : this.mainPrompt,
       history,
       maxContextTokens: this.opts.maxContextTokens,
     });
@@ -273,24 +333,42 @@ export class BaselineEngine implements Engine {
       parts.push(step.player);
     }
     if (!parts.length) return m.out(step.id, '');
+    const turn = ++this.turn;
     const pending: ChatMessage[] = [...this.history, { role: 'user', content: parts.join('\n\n') }];
-    // The state block goes only into this call, not into the history (it would pile up every turn).
-    let request = pending;
+    // State and memory blocks go only into this call, not into the history (they would pile up every turn).
+    const blocks: string[] = [];
+    let seen = this.history;
     if (this.scribe) {
       await this.scribe.settle(m);
       if (step.script?.length) this.scribe.applyScripted(step.script);
-      const block =
+      blocks.push(
         this.opts.stateView === 'perceived'
           ? `[Continuity notes, not for the reader — where things stand now]\n${this.scribe.summary('perceived')}`
-          : `[World state now — authoritative for continuity; the player knows only what ${this.playerName} perceived]\n${this.scribe.summary()}`;
-      request = [...this.history, { role: 'user', content: `${block}\n\n${parts.join('\n\n')}` }];
+          : `[World state now — authoritative for continuity; the player knows only what ${this.playerName} perceived]\n${this.scribe.summary()}`,
+      );
     }
+    // The size note goes after the player's input: the closer to the answer, the better it is followed.
+    let sizeNote = '';
+    if (this.opts.sizer) {
+      const size = await this.decideSize(step, m);
+      logLines.push(`[${step.id}] size: ${size}`);
+      sizeNote = `[Length of this reply: ${size} — ${this.opts.sizer[size]}.]`;
+    }
+    if (this.opts.memory && turn >= this.opts.memory.from) {
+      const v = await this.remembered(m, logLines, step.id);
+      seen = v.history;
+      if (v.block) blocks.push(v.block);
+    }
+    const request = blocks.length || sizeNote || seen !== this.history ? [...seen, { role: 'user' as const, content: [...blocks, parts.join('\n\n'), ...(sizeNote ? [sizeNote] : [])].join('\n\n') }] : pending;
     // History is committed only after a successful call: a failed turn leaves the chat unchanged.
     const r = await this.call('baseline', request, m, { step: step.id }, true);
     let content = r.content;
+    this.lastSent = parts.join('\n\n');
+    this.lastPlan = undefined;
     if (this.opts.plan) {
       const { text, plan } = splitPlan(content);
       if (plan) logLines.push(`[${step.id}] GM plan: ${plan}`);
+      this.lastPlan = plan;
       content = text;
     }
     if (this.opts.guard) {
@@ -309,6 +387,99 @@ export class BaselineEngine implements Engine {
   }
 
   /** Guard pass: check the draft; on problems, one rewrite with the editor's note (the rewrite is not checked again). */
+  /** The size of this turn's reply (see BaselineOptions.sizer); "medium" when the call fails. */
+  private async decideSize(step: StepInput, m: Meter): Promise<'short' | 'medium' | 'long'> {
+    const role = this.ctx.config.role('sizer');
+    const last = [...this.entries].reverse().find((e) => e.kind === 'narration')?.text ?? '';
+    const events = (step.script ?? []).map((e) => `- ${e.text}`).join('\n');
+    const prompt = this.ctx.prompts.render('gm.size', { player: this.playerName, last, input: step.player || '(no words or actions this turn)', events, ...this.opts.sizer! }).text;
+    try {
+      const r = await this.ctx.llm.chatJSON(role.spec, { sampleKey: this.ctx.variant, messages: [{ role: 'user', content: prompt }], params: role.params }, SizeZ, {
+        role: 'sizer',
+        tracer: this.ctx.tracer,
+        variant: this.ctx.variant,
+        fallbacks: role.fallbacks,
+        schemaName: 'size',
+      });
+      m.add({ usage: r.usage, costUsd: r.result.costUsd }, r.calls);
+      return r.data.size;
+    } catch (e) {
+      if (e instanceof LLMError && e.kind === 'replay_miss') throw e;
+      m.notes.push(`size decision failed: ${(e as Error).message.slice(0, 200)}`);
+      return 'medium';
+    }
+  }
+
+  /**
+   * Rebuilds the chat from a saved path (session store: opening, then player and GM messages), so a fresh
+   * engine continues any branch. Engines with their own running state (state scribe, long-game memory) cannot.
+   */
+  restore(path: { role: 'opening' | 'player' | 'gm'; text: string; sent?: string; turn?: string }[]): void {
+    if (this.opts.state || this.opts.memory) throw new Error(`${this.mode}: cannot restore a session (it keeps running state)`);
+    this.history = [];
+    this.entries.length = 0;
+    this.log.length = 0;
+    this.turn = 0;
+    for (const n of path) {
+      if (n.role === 'player') {
+        this.turn++;
+        this.history.push({ role: 'user', content: n.sent ?? n.text });
+        this.entries.push({ stepId: n.turn ?? `t${this.turn}`, kind: 'player', text: n.text });
+        this.log.push(`[${n.turn ?? `t${this.turn}`}] ${this.playerName}: ${n.text}`);
+      } else {
+        this.history.push({ role: 'assistant', content: n.text });
+        this.entries.push({ stepId: n.role === 'opening' ? 'start' : (n.turn ?? `t${this.turn}`), kind: 'narration', text: n.text });
+        this.log.push(`[${n.role === 'opening' ? 'start' : (n.turn ?? `t${this.turn}`)}] narrator: ${n.text}`);
+      }
+    }
+  }
+
+  /** Long-game memory: what the GM reads of the chat this turn (see BaselineOptions.memory). */
+  private async remembered(m: Meter, logLines: string[], label: string): Promise<{ history: ChatMessage[]; block?: string }> {
+    const mem = this.opts.memory!;
+    const h = this.history;
+    if (countMessageTokens(h.slice(this.recentFrom)) > mem.window * (1 + MEMORY_CHUNK)) {
+      let i = this.recentFrom;
+      while (i < h.length - 1 && countMessageTokens(h.slice(i)) > mem.window) i++;
+      this.recentFrom = i;
+    }
+    while (mem.summary && this.recordedTo < this.recentFrom) {
+      let end = this.recentFrom;
+      if (mem.rolling) {
+        end = this.recordedTo + 1;
+        while (end < this.recentFrom && countMessageTokens(h.slice(this.recordedTo, end + 1)) <= mem.rolling) end++;
+      }
+      if (!(await this.chronicle(h.slice(this.recordedTo, end), m, logLines, label))) break;
+      this.recordedTo = end;
+    }
+    const record = this.record ? `[Story so far — a record of the earlier part of this story]\n${this.record}` : undefined;
+    if (mem.summary === 'recap') return { history: h, block: record };
+    const recent = h.slice(this.recentFrom);
+    return { history: mem.summary === 'dropped' && record ? [{ role: 'system', content: record }, ...recent] : recent };
+  }
+
+  /** Folds passages into the chronicler's running record; false if the call failed (the passages are retried next turn). */
+  private async chronicle(passages: ChatMessage[], m: Meter, logLines: string[], label: string): Promise<boolean> {
+    const role = this.ctx.config.role('chronicler');
+    const text = passages.map((x) => (x.role === 'user' ? `[${this.playerName}'s turn]\n${x.content}` : x.content)).join('\n\n');
+    const prompt = this.ctx.prompts.render('memory.chronicle', { player: this.playerName, previous: this.record || '(empty: this is the beginning of the story)', passages: text }).text;
+    try {
+      const r = await this.ctx.llm.chat(
+        role.spec,
+        { sampleKey: this.ctx.variant, messages: [{ role: 'user', content: prompt }], params: role.params },
+        { role: 'chronicler', tracer: this.ctx.tracer, variant: this.ctx.variant, fallbacks: role.fallbacks, maxAttempts: role.maxAttempts },
+      );
+      m.add(r);
+      this.record = r.content.trim();
+      logLines.push(`[${label}] chronicle (${passages.length} messages): ${this.record}`);
+      return true;
+    } catch (e) {
+      if (e instanceof LLMError && e.kind === 'replay_miss') throw e;
+      m.notes.push(`chronicle failed: ${(e as Error).message.slice(0, 200)}`);
+      return false;
+    }
+  }
+
   private async guarded(pending: ChatMessage[], draft: string, visible: TranscriptEntry[], m: Meter, role: string, logLines: string[], label: string): Promise<string> {
     const g = this.ctx.config.role('guard');
     const prompt = this.ctx.prompts.render('guard.knowledge', {
@@ -352,7 +523,13 @@ export class BaselineEngine implements Engine {
   async probe(probe: Probe, stepId: string): Promise<ProbeOutput> {
     const m = new Meter();
     const question = this.ctx.prompts.render('baseline.probe', { player: this.playerName, char: charName(this.scn, probe.char), question: probe.question }).text;
-    const fork: ChatMessage[] = [...this.history, { role: 'user', content: question }];
+    // With long-game memory a probe reads the chat as the next turn would (one view per turn: probes may run in parallel).
+    let fork: ChatMessage[] = [...this.history, { role: 'user', content: question }];
+    if (this.opts.memory && this.turn >= this.opts.memory.from) {
+      if (this.probeView?.turn !== this.turn) this.probeView = { turn: this.turn, view: this.remembered(m, [], probe.id) };
+      const v = await this.probeView.view;
+      fork = [...v.history, { role: 'user', content: v.block ? `${v.block}\n\n${question}` : question }];
+    }
     let answer = '';
     let error: string | undefined;
     try {
@@ -396,6 +573,32 @@ registerEngine('baseline-plan', 'Reference GM card + private plan before each re
 registerEngine('baseline-plan-guard', 'Reference GM card + private plan + knowledge guard', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, guard: true }));
 registerEngine('baseline-plan-state', 'Reference GM + private plan + state scribe (rules keep positions and items; the GM sees them each turn)', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, state: 'rules' }));
 registerEngine('baseline-plan-scene', 'Reference GM + private plan + state ledger shown as the player perceives it (plus where the others are)', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, state: 'ledger', stateView: 'perceived' }));
+// Style experiments against AI tics (docs/research/prose-tics.md); all at the owner's preferred length.
+const styled = (name: string, style: string[]) =>
+  registerEngine(name, `Reference GM + private plan + style: ${style.join(' + ')}`, (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, style, name }));
+styled('baseline-plan-len', ['length']);
+styled('baseline-plan-style', ['length', 'plain']);
+styled('baseline-plan-avoid', ['length', 'plain', 'avoid']);
+styled('baseline-plan-ex', ['length', 'plain', 'examples']);
+// The default GM of ADR-0009: plan with open promises and a chosen size, the style brief, the full chat.
+registerEngine('gm', 'Default GM (ADR-0009): private plan with open promises and reply size, style brief, full history', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['size', 'plain'], name: 'gm' }));
+registerEngine('gm-fixed', 'Default GM with a fixed reply size (150-200 words) instead of the chosen one', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['length', 'plain'], name: 'gm-fixed' }));
+registerEngine('gm-sized', 'Default GM whose reply size is decided before each turn by a small call (short / medium / long)', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['plain'], sizer: OWNER_SIZES, name: 'gm-sized' }));
+registerEngine('gm-noplan', 'Like gm-fixed, but the points of the plan are to be considered silently, without a written plan', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['length', 'plain'], writePlan: false, name: 'gm-noplan' }));
+// The current default GM (what `npm run play` uses): gm-sized with silent consideration instead of a written plan (plan2).
+registerEngine('gm-v2', 'Current default GM: silent consideration of the plan points (no written plan), open promises, reply size decided per turn, style brief', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['plain'], sizer: OWNER_SIZES, writePlan: false, name: 'gm-v2' }));
+registerEngine('gm-nopromise', 'Default GM without the open-promises line in the plan', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['size', 'plain'], promises: false, name: 'gm-nopromise' }));
+// Promises at a long horizon: the plan prompt with the open-promises line from the scenario's branch turn.
+registerEngine('baseline-plan-promises', 'baseline-plan; from the branch turn the plan also lists open promises and appointments that come due', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, main: 'baseline.main-gm', name: 'baseline-plan-promises', promptFrom: s.session?.branchAt ?? 1 }));
+// Talkative NPCs and played ignorance (owner's eval1/eval2 notes), on top of the style brief.
+styled('baseline-plan-reserve', ['length', 'plain', 'reserve']);
+
+// Long-game memory (scenario session.branchAt: the turn the policy starts; earlier turns replay the plain engine).
+const memoryFrom = (s: Scenario) => s.session?.branchAt ?? 1;
+registerEngine('baseline-plan-win', 'Reference GM + private plan; from the branch turn reads only the most recent ~8k tokens of the chat', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, memory: { from: memoryFrom(s), window: 8000 } }));
+registerEngine('baseline-plan-sum', 'Reference GM + private plan; from the branch turn reads the most recent ~8k tokens plus a chronicler\'s record of everything before', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, memory: { from: memoryFrom(s), window: 8000, summary: 'dropped' } }));
+registerEngine('baseline-plan-sumr', 'Like baseline-plan-sum, but the chronicler folds the older chat in ~3k-token chunks, as a rolling summary does', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, name: 'baseline-plan-sumr', memory: { from: memoryFrom(s), window: 8000, summary: 'dropped', rolling: 3000 } }));
+registerEngine('baseline-plan-recap', 'Reference GM + private plan; from the branch turn reads the full chat plus a chronicler\'s record of all but its last ~8k tokens, next to the current turn', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, memory: { from: memoryFrom(s), window: 8000, summary: 'recap' } }));
 registerEngine('baseline-plan-ledger', 'Reference GM + private plan + state ledger (records positions and items as the GM wrote them; the GM sees them each turn)', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, state: 'ledger' }));
 registerEngine('baseline-guard', 'Reference GM card + knowledge guard: a check after each passage, one rewrite on a leak', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', guard: true }));
 registerEngine('baseline-lore', 'Reference: one model, Risu-style card with characters and secrets in a keyword lorebook', (s, ctx) => new BaselineEngine(s, ctx, { card: 'lore' }));

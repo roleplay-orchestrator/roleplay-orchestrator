@@ -292,7 +292,11 @@ export interface BenchMetrics {
 
 /** Prose metrics per run (narration after the opening), averaged; slop hits are summed. */
 export function proseOfRuns(rs: RunRecord[]): ProseMetrics {
-  const per = rs.map((r) => proseMetrics(r.transcript.filter((e) => e.kind === 'narration' && e.stepId !== 'start').map((e) => e.text)));
+  const per = rs.map((r) => {
+    // Each passage with the player's input it answers (the entry just before it, if the player's).
+    const pairs = r.transcript.flatMap((e, i) => (e.kind === 'narration' && e.stepId !== 'start' ? [{ text: e.text, input: r.transcript[i - 1]?.kind === 'player' ? r.transcript[i - 1]!.text : '' }] : []));
+    return proseMetrics(pairs.map((x) => x.text), 3, pairs.map((x) => x.input));
+  });
   const hits: Record<string, number> = {};
   for (const p of per) for (const [k, v] of Object.entries(p.slopHits)) hits[k] = (hits[k] ?? 0) + v;
   return {
@@ -302,6 +306,12 @@ export function proseOfRuns(rs: RunRecord[]): ProseMetrics {
     slopPer1k: mean(per.map((p) => p.slopPer1k)),
     slopHits: hits,
     metaPassages: per.reduce((a, p) => a + p.metaPassages, 0),
+    slopWordsPer1k: mean(per.map((p) => p.slopWordsPer1k ?? 0)),
+    slopTrigramsPer1k: mean(per.map((p) => p.slopTrigramsPer1k ?? 0)),
+    contrastsPer1kChars: mean(per.map((p) => p.contrastsPer1kChars ?? 0)),
+    dashesPer1k: mean(per.map((p) => p.dashesPer1k ?? 0)),
+    questionEnds: mean(per.map((p) => p.questionEnds ?? 0)),
+    echo: mean(per.map((p) => p.echo ?? 0)),
   };
 }
 

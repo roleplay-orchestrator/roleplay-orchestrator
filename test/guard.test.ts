@@ -154,3 +154,95 @@ describe('perceived state view', () => {
     expect(text).not.toMatch(/letters|Last Will|archive key/);
   });
 });
+
+describe('long-game memory', () => {
+  let fake: FakeLLM | undefined;
+  afterEach(async () => {
+    await fake?.stop();
+    fake = undefined;
+  });
+  const passage = (n: number) => `Passage ${n}. ` + 'The rain kept falling on the old house. '.repeat(40);
+
+  async function play(memory?: { from: number; window: number; summary?: 'dropped' | 'recap'; rolling?: number }) {
+    let n = 0;
+    fake = new FakeLLM((req) => {
+      const last = req.body.messages.at(-1).content as string;
+      if (/You keep the record of a long interactive story/.test(last)) return { kind: 'json', content: '- Mira gave Hale a brass fish token.' };
+      if (req.body.stream) return { kind: 'sse', chunks: [{ content: `<plan>p</plan>${passage(++n)}` }] };
+      return { kind: 'json', content: 'probe answer' };
+    });
+    const url = await fake.start();
+    const config = Config.load({ noFiles: true, env: {}, overrides: { providers: { claw: { baseUrl: url } } } });
+    const llm = new LLMClient(config.providers());
+    const e = new BaselineEngine(s1, { llm, config, prompts, variant: 's' }, { card: 'gm', plan: true, memory });
+    await e.start();
+    for (let t = 1; t <= 6; t++) await e.step({ id: `t${t}`, player: `"Turn ${t}."` });
+    await e.probe({ id: 'p', char: 'lydia', kind: 'transfer', question: 'What did Mira give me?', truth: 't', expected: ['token'] }, 't6');
+    const gm = fake!.requests.filter((r) => r.body.stream).map((r) => r.body.messages as { role: string; content: string }[]);
+    const probe = fake!.requests.filter((r) => !r.body.stream && !/You keep the record/.test(r.body.messages.at(-1).content)).at(-1)!.body.messages as { role: string; content: string }[];
+    const chronicles = fake!.requests.filter((r) => /You keep the record/.test(r.body.messages.at(-1).content)).length;
+    const mode = e.mode;
+    await fake!.stop();
+    fake = undefined;
+    return { gm, probe, chronicles, mode };
+  }
+
+  it('leaves the turns before the branch byte-identical, then drops, records or recaps the older chat', async () => {
+    const plain = await play();
+    const win = await play({ from: 4, window: 900 });
+    const sum = await play({ from: 4, window: 900, summary: 'dropped' });
+    const recap = await play({ from: 4, window: 900, summary: 'recap' });
+    expect([win.mode, sum.mode, recap.mode]).toEqual(['baseline-plan-win', 'baseline-plan-sum', 'baseline-plan-recap']);
+    // Turns 1–3 replay the plain session from a shared cache.
+    for (const v of [win, sum, recap]) expect(v.gm.slice(0, 3)).toEqual(plain.gm.slice(0, 3));
+    const text = (msgs: { content: string }[]) => msgs.map((x) => x.content).join('\n');
+    // Window: the first passages are gone from turn 4 on, no record.
+    expect(text(win.gm[5]!)).not.toContain('Passage 1.');
+    expect(text(win.gm[5]!)).toContain('Passage 5.');
+    expect(win.chronicles).toBe(0);
+    // Summary of the dropped part opens the chat.
+    expect(text(sum.gm[5]!)).not.toContain('Passage 1.');
+    expect(sum.gm[5]!.some((x) => x.role === 'system' && x.content.includes('brass fish token'))).toBe(true);
+    expect(sum.chronicles).toBeGreaterThan(0);
+    // Recap: the full chat stays; the record rides in the current request.
+    expect(text(recap.gm[5]!)).toContain('Passage 1.');
+    expect(recap.gm[5]!.at(-1)!.content).toMatch(/^\[Story so far[\s\S]*brass fish token[\s\S]*Turn 6/);
+    // Probes read the chat the way the next turn would.
+    expect(text(win.probe)).not.toContain('Passage 1.');
+    expect(sum.probe.some((x) => x.content.includes('brass fish token'))).toBe(true);
+    expect(text(plain.probe)).toContain('Passage 1.');
+    // A rolling record folds the older chat in chunks: more chronicler calls for the same history.
+    const rolling = await play({ from: 4, window: 900, summary: 'dropped', rolling: 500 });
+    expect(rolling.chronicles).toBeGreaterThan(sum.chronicles);
+  });
+});
+
+describe('reply size decision', () => {
+  let fake: FakeLLM | undefined;
+  afterEach(async () => {
+    await fake?.stop();
+    fake = undefined;
+  });
+
+  it('asks for the size first and tells the GM, only in this request', async () => {
+    fake = new FakeLLM((req) => {
+      const last = req.body.messages.at(-1).content as string;
+      if (/decide how long the game master's next reply/.test(last)) return { kind: 'json', content: JSON.stringify({ size: /Who are you/.test(last) ? 'short' : 'long', why: 'test' }) };
+      if (req.body.stream) return { kind: 'sse', chunks: [{ content: 'Lydia answered.' }] };
+      return { kind: 'json', content: 'probe' };
+    });
+    const url = await fake.start();
+    const config = Config.load({ noFiles: true, env: {}, overrides: { providers: { claw: { baseUrl: url } } } });
+    const { OWNER_SIZES } = await import('../src/engine/baseline.ts');
+    const e = new BaselineEngine(s1, { llm: new LLMClient(config.providers()), config, prompts, variant: 's' }, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['plain'], sizer: OWNER_SIZES, name: 'gm-sized' });
+    await e.start();
+    await e.step({ id: 'a', player: '"Who are you?"' });
+    await e.step({ id: 'b', player: 'Hale walked through the whole house, room by room.' });
+    const gm = fake!.requests.filter((r) => r.body.stream).map((r) => r.body.messages as { role: string; content: string }[]);
+    expect(gm[0]!.at(-1)!.content).toMatch(/"Who are you\?"\n\n\[Length of this reply: short — two to four sentences, under 80 words: answer and stop\.\]$/);
+    expect(gm[1]!.at(-1)!.content).toMatch(/\[Length of this reply: long — up to 400 words, taking the room this moment needs\.\]$/);
+    // The size note of turn a is not kept in the history.
+    expect(gm[1]!.slice(0, -1).map((x) => x.content).join('\n')).not.toContain('[Length of this reply');
+    expect(e.storyLog()).toContain('[a] size: short');
+  });
+});

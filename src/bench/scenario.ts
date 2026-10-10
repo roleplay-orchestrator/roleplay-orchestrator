@@ -159,6 +159,8 @@ export const StepZ = z
 export const SessionZ = z
   .object({
     turns: z.number().int().min(1).max(500),
+    /** Turn from which experimental memory policies of an engine apply; earlier turns stay identical to the plain engine, so variants replay one recorded history from the cache and branch here. */
+    branchAt: z.number().int().min(1).optional(),
     player: z
       .object({
         /** Who the player character is, in the player's own words (what the human knows about them). */

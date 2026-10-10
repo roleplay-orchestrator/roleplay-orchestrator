@@ -162,6 +162,7 @@ export async function main(argv: string[], log: (l: string) => void = (l) => pro
           force: !!o.force,
           parallel: Number(str(o.parallel) ?? 4),
           scenarios: list(o.scenarios),
+          against: str(o.against),
           store: str(o.store),
           log,
         },

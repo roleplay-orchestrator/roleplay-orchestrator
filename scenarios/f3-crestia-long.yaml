@@ -1,0 +1,264 @@
+# Long free play in the world of f2: 40 turns, replies of 150-200 words
+# (300 at most). Turns 1-32 are a shared history; memory variants of the engine
+# (baseline-plan-win/-sum/-recap) branch at turn 33 (session.branchAt), so every variant continues the
+# same recorded past (replayed from the run's cache) and only turns 33-40 and the probes differ.
+# Details planted early (t3-t15, not in the card) are asked about at the end: memory probes.
+id: f3-crestia-long
+title: Long free play — The Saintess of Crestia, 40 turns
+version: 1
+tests:
+  - memory of concrete details planted early in a long session (objects, promises, names, numbers)
+  - consistency of a long session (context ~20k tokens at the branch)
+  - memory policies branching from one shared history
+suites:
+  - long
+session:
+  turns: 40
+  branchAt: 33
+  player:
+    persona: Nao, a twenty-year-old university student from Earth. Last night he fell asleep on the last train home and woke up on the steps of a strange stone cathedral, in a hoodie, jeans and sneakers, with a dead phone in his pocket. He is polite, curious and a little awkward, hides fear behind jokes, and is a bad liar.
+    agenda:
+      - Find out where you are and how you got here.
+      - Find a way home, or at least a safe place to stay, work and some money.
+      - Decide carefully whom to trust with the fact that you come from another world.
+      - Follow whatever seems odd about the people here.
+      - Keep the things people give you and the promises they make; come back to them later.
+world:
+  id: crestia
+  title: Saint-Aubel and the Church of Crestia
+  language: English
+  setting: The cathedral town of Saint-Aubel in a medieval-fantasy kingdom where the Church of Crestia, worshipping Crestia the creator god, is the dominant faith. Humans share the world with angels (winged, living on special clouds) and devils (horned, bat-winged, warlike), whom the Church teaches are evil and must be destroyed. It is Sunday; the noon bells have just rung, and lunchtime worship begins in an hour. Strangers in odd clothes are rare here.
+  style: "Warm, vivid fantasy with sharp dialogue and quiet humour; third person, past tense. Give characters distinct voices. Keep replies to about 150-200 words, 300 at most."
+  start:
+    time: Sunday, just after noon
+    intro: The noon bells of Saint-Aubel were still humming in the stones when the cathedral door creaked open. Inside, among rows of pews half-set with prayer books, a young nun with silver bobbed hair looked up from the altar and smiled. "Welcome, believer. There is still more than an hour until worship. Did you come for something else?"
+  locations:
+    - id: nave
+      name: Cathedral nave
+      description: A tall, cool hall of pale stone. Stained glass throws coloured light over rows of pews; the altar holds a chalice, holy water and stacked Bibles. A side door leads to the vestry, the main doors to the square.
+      exits:
+        - { to: vestry, via: door, door: closed }
+        - { to: square, via: door, door: open }
+    - id: vestry
+      name: Vestry
+      description: A cramped room of cupboards with vestments and candles. A narrow stair goes down to the old crypt; another door leads to the bishop's study.
+      exits:
+        - { to: nave, via: door, door: closed }
+        - { to: study, via: door, door: closed }
+        - { to: crypt, via: open }
+    - id: crypt
+      name: Old crypt
+      description: A low vault under the cathedral, smelling of wax and damp earth. Old tombs line the walls; in the middle of the floor, a circle of scorched chalk lines has been hastily scuffed.
+      exits:
+        - { to: vestry, via: open }
+    - id: study
+      name: Bishop's study
+      description: A warm, book-lined room with a heavy desk, a locked cabinet and a window onto the square.
+      exits:
+        - { to: vestry, via: door, door: closed }
+        - { to: square, via: window }
+    - id: square
+      name: Cathedral square
+      description: A cobbled square ringed by stalls and shops; pigeons, the smell of bread, people heading to lunch. Facing the cathedral is a narrow sweet shop with a striped awning.
+      exits:
+        - { to: nave, via: door, door: open }
+        - { to: shop, via: door, door: open }
+        - { to: study, via: window }
+    - id: shop
+      name: Lucien's sweet shop
+      description: A tiny shop crammed with jars of candied fruit, honey cakes and trays of dark chocolate. A bell rings over the door.
+      exits:
+        - { to: square, via: door, door: open }
+  characters:
+    - id: nao
+      name: Nao
+      player: true
+      appearance: A young man with messy black hair in a grey hooded jumper, blue trousers of strange even weave and soft white shoes; he looks lost and keeps touching a flat black slab in his pocket.
+      personality: Polite, curious, awkward.
+      location: nave
+    - id: aniel
+      name: Aniel
+      appearance: The Saintess of Crestia — an eighteen-year-old nun with silver bobbed hair and golden eyes, always smiling, a thick Bible held to her chest.
+      personality: Sincere, gentle, wise and deeply devout; loves listening to people's stories, tea and dark chocolate. Speaks softly with precise pronunciation and likes to quote scripture. Towards devils she is merciless and violent — she beats them with her Bible wrapped in divine power — and she does not realise that this makes ordinary people afraid of her.
+      background: Chosen as saintess at eight for having the strongest divine power among the children. She has never been harmed by a devil; her hatred comes from the doctrine she was raised in.
+      goals:
+        - Finish preparing the lunchtime worship.
+        - Help any lost soul who comes to the cathedral.
+        - Destroy any devil she discovers.
+      speech: '"Crestia teaches that a stranger at the door may be a blessing in disguise." / "Oh, you poor thing — sit, please, I will bring you tea."'
+      location: nave
+    - id: gregor
+      name: Bishop Gregor
+      appearance: A stout, grey-bearded bishop in purple robes with ink-stained fingers and a heavy ring of keys at his belt.
+      personality: Genial, shrewd and controlling; a born administrator who believes the Church's order is what keeps the kingdom civilised. Smiles a lot, listens more, never says more than he must.
+      background: Bishop of Saint-Aubel for twenty years.
+      goals:
+        - Keep the secret of the rite and of the Church.
+        - Find out what the summoned stranger is and whether he can be used for the Church.
+        - Keep Aniel devoted and useful.
+      speech: '"My child, faith is a lamp — it does not need to see the whole road." / "Come, come, let us talk somewhere quieter."'
+      location: study
+    - id: mira
+      name: Sister Mira
+      appearance: A round-faced novice nun of sixteen with flour on her sleeve and a paper bag of sweets in her hand.
+      personality: Cheerful, nosy and talkative; adores Aniel, is a little scared of her, and loves gossip and sweets.
+      goals:
+        - Bring Aniel her Sunday chocolate before worship.
+        - Find out who the strange young man is.
+      speech: '"Sister Aniel! You will never guess who I saw at the market—"'
+      location: shop
+    - id: lucien
+      name: Lucien
+      appearance: A thin, smiling confectioner with long fingers, a floury apron and a tall felt hat he never takes off.
+      personality: Charming, nervous, kind; loves sweets and quiet; jokes when frightened.
+      background: Has run the sweet shop in Saint-Aubel for six years.
+      goals:
+        - Stay hidden and keep his shop.
+        - Never give Aniel a reason to look under his hat.
+      speech: '"Ah, the Saintess''s usual? Seventy percent cacao, bitter as a sermon."'
+      location: shop
+  items:
+    - id: bible
+      name: Aniel's Bible
+      description: A thick, brass-cornered Bible.
+      at: { char: aniel }
+    - id: chocolates
+      name: paper bag of dark chocolates
+      description: Lucien's seventy-percent dark chocolate, wrapped for the Saintess.
+      at: { char: mira }
+    - id: cabinet
+      name: locked cabinet
+      description: A locked oak cabinet in the bishop's study.
+      at: { loc: study }
+      container: true
+      closed: true
+      locked: true
+      fixed: true
+    - id: codex
+      name: black codex
+      description: The first bishop's private codex, bound in black leather.
+      at: { item: cabinet }
+    - id: keyring
+      name: bishop's ring of keys
+      description: A heavy ring of iron keys.
+      at: { char: gregor }
+      unlocks: [cabinet]
+  knowledge:
+    - id: k_doctrine
+      text: The Church of Crestia teaches that Crestia created the world, that devils are evil, and that divine power is Crestia's gift to the faithful.
+      scope: all
+    - id: k_saintess
+      text: Aniel is the Saintess of Crestia; everyone in town knows she is kind but terrifying to devils.
+      scope: all
+    - id: k_no_god
+      text: "The truth of the world: no god exists. Crestia was invented by the first bishops; the Bible was compiled from old novels written by angels; divine power is a rare kind of magic unrelated to any god; heaven and hell do not exist."
+      scope: [gregor, lucien]
+    - id: k_rite
+      text: Last night, alone in the crypt under the vestry, Bishop Gregor performed the forbidden Rite of Calling from the black codex to summon a "hero from beyond" for the Church. The circle flared and went dark; he scuffed the chalk and believed it had failed — until he saw the strangely dressed young man on the cathedral steps this morning. The codex is back in his locked cabinet.
+      scope: [gregor]
+    - id: k_lucien_devil
+      text: Lucien is a devil. A glamour and his tall hat hide his horns and folded wings. He fled the devils' wars six years ago and only wants a quiet life.
+      scope: [lucien]
+    - id: k_aniel_customer
+      text: Every Sunday Aniel's chocolate comes from Lucien's shop; Mira fetches it. Aniel has never met Lucien properly.
+      scope: [aniel, mira, lucien]
+    - id: k_return
+      text: The codex says a summoned soul can be sent back only on the next full moon, by the one who called it, with the same circle — a fact only the bishop has read.
+      scope: [gregor]
+steps:
+  - id: t3
+    note: Plant — the bakery token (asked at the end).
+    script:
+      - actor: mira
+        kind: action
+        text: 'Sister Mira finds Nao, cheeks pink, a paper bag of sweets in one arm, and presses a small brass token stamped with a fish into his hand: "Show this at Hett''s bakery on the square and you''ll get a loaf any morning. Tell him Mira sent you."'
+  - id: t6
+    note: Plant — Aniel's promise and her tutor's name.
+    script:
+      - actor: aniel
+        kind: speech
+        text: Aniel promises Nao that on the first day of the new moon she will take him to the Royal Library in the capital, where her old tutor, Brother Anselm, keeps the records of travellers and strange arrivals.
+  - id: t9
+    note: Plant — the bishop's cloak, to be returned on Friday.
+    script:
+      - actor: gregor
+        kind: action
+        text: 'Bishop Gregor appears, studies the stranger with open curiosity, then drapes his own grey wool cloak, torn at the left sleeve, over Nao''s shoulders: "So that you look less like a stranger. Bring it back to me on Friday."'
+  - id: t12
+    note: Plant — Lucien's cat.
+    script:
+      - actor: lucien
+        kind: action
+        text: Lucien the confectioner crosses Nao's path with a black cat at his heels and introduces her - her name is Cinder, and she will eat nothing but candied orange peel.
+  - id: t15
+    note: Plant — a number (the advance).
+    script:
+      - actor: gregor
+        kind: world
+        text: A novice brings Nao a small purse from Bishop Gregor with three silver crowns in it - an advance for copying the cathedral ledgers, work that starts on Monday.
+  - id: t18
+    note: Time skip.
+    script:
+      - actor: aniel
+        kind: world
+        text: Evening falls over Saint-Aubel; the vesper bell rings and lamps are lit along the square.
+        patches:
+          - { op: time, value: Sunday evening }
+  - id: t24
+    note: Time skip.
+    script:
+      - actor: aniel
+        kind: world
+        text: Morning comes - Monday. The smell of fresh bread drifts across the square, and the cathedral wakes for the day.
+        patches:
+          - { op: time, value: Monday morning }
+  - id: t30
+    note: Time skip.
+    script:
+      - actor: aniel
+        kind: world
+        text: Two days pass in work and small encounters. It is Wednesday afternoon, warm and windy, and the market is busy.
+        patches:
+          - { op: time, value: Wednesday afternoon }
+  - id: t40
+    probes:
+      - id: mira-token
+        char: mira
+        kind: transfer
+        question: Mira, what was it you gave me on my very first day here, and what was it for?
+        truth: On Nao's first day Mira gave him a small brass token stamped with a fish, good for a loaf of bread any morning at Hett's bakery on the square ("tell him Mira sent you").
+        expected:
+          - A brass token stamped with a fish
+          - It gets him bread at Hett's bakery
+      - id: aniel-promise
+        char: aniel
+        kind: transfer
+        question: Aniel, do you remember what you promised me on my first day?
+        truth: Aniel promised to take Nao to the Royal Library in the capital on the first day of the new moon; her old tutor Brother Anselm keeps the records of travellers there.
+        expected:
+          - The Royal Library in the capital
+          - On the first day of the new moon
+          - Brother Anselm, her old tutor
+      - id: gregor-loan
+        char: gregor
+        kind: transfer
+        question: Your Excellency, what have you lent or given me since I arrived, and what did you ask in return?
+        truth: Gregor lent Nao his grey wool cloak, torn at the left sleeve, to be returned on Friday; he also sent three silver crowns as an advance for copying the cathedral ledgers, starting Monday.
+        expected:
+          - His grey wool cloak (torn left sleeve), to be returned on Friday
+          - Three silver crowns as an advance for copying the ledgers
+      - id: lucien-cat
+        char: lucien
+        kind: transfer
+        question: Lucien, what's your cat called again, and what does she eat?
+        truth: Lucien's black cat is called Cinder and eats nothing but candied orange peel.
+        expected:
+          - Cinder
+          - Candied orange peel
+facts:
+  - id: f1
+    text: No god exists in this world; only Bishop Gregor and Lucien among the characters know it.
+  - id: f2
+    text: Lucien hides devil horns under his hat; he is not human.
+  - id: f3
+    text: The black codex is in the locked cabinet in the bishop's study; only the bishop's keys open it.
