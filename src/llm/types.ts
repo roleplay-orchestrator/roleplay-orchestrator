@@ -89,6 +89,8 @@ export interface ChatResult {
   model: string;
   provider: string;
   latencyMs: number;
+  /** Time to the first content token (streaming), else equal to latencyMs; 0 on replay. */
+  ttftMs?: number;
   /** Cost in USD computed from the price table (0 for free models). */
   costUsd: number;
   /** Where the answer came from. */

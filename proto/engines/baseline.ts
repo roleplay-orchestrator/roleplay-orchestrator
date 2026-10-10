@@ -82,7 +82,7 @@ ${items.join('\n')}
 - Keep each reply to 1–3 paragraphs.`;
 }
 
-function directorNote(view: WorldView, events: ScriptedEvent[]): string {
+export function directorNote(view: WorldView, events: ScriptedEvent[]): string {
   const lines = events.map((e) => {
     const who = view.charById.get(e.actor)?.name ?? e.actor;
     if (e.kind === 'speech') {

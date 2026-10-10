@@ -1,0 +1,211 @@
+# A Long Night at the Gilded Gull
+# Converted from proto/scenarios (s5) by scripts/proto-to-yaml.ts. Format: src/bench/scenario.ts
+id: s5-long-night
+title: A Long Night at the Gilded Gull
+version: 1
+tests:
+  - token growth with story length
+  - late knowledge leaks
+  - inventory over many turns
+suites:
+  - long
+world:
+  id: gilded-gull-long
+  title: The Gilded Gull
+  language: English
+  setting: The harbor town of Saltmere, a low-fantasy port of fishermen, merchants and smugglers. Evening. The Gilded Gull is a cramped inn by the docks. Rumors say contraband passes through Saltmere, but the town guard has never caught anyone.
+  style: Gritty low fantasy, grounded and sensory. Third person, past tense.
+  start:
+    time: Evening
+    intro: Sable sits with Captain Ilse at a corner table of the common room. Pip clatters pots in the kitchen. The innkeeper is nowhere to be seen.
+  locations:
+    - id: common
+      name: common room
+      description: Smoky taproom with long tables, a crackling hearth and a bar. An open archway leads to the kitchen.
+      exits:
+        - { to: kitchen, via: open }
+        - { to: cellar, via: wall }
+    - id: kitchen
+      name: kitchen
+      description: Hot, cluttered kitchen with a stew pot over the fire. A narrow door opens onto the cellar stairs.
+      exits:
+        - { to: common, via: open }
+        - { to: cellar, via: door, door: closed }
+    - id: cellar
+      name: cellar
+      description: Damp stone cellar full of barrels and crates, lit by a single lantern.
+      exits:
+        - { to: kitchen, via: door, door: closed }
+        - { to: common, via: wall }
+  characters:
+    - id: sable
+      name: Sable
+      player: true
+      appearance: A tall sellsword in a weathered leather coat, a sword at the hip.
+      personality: Laconic and watchful.
+      location: common
+    - id: ilse
+      name: Captain Ilse
+      appearance: "Captain of the town guard: stocky woman in a blue tabard, cropped grey hair, tired eyes."
+      personality: Blunt, honest, frustrated with her failure to catch the smugglers. Hires Sable for help.
+      goals:
+        - Catch the smugglers operating in Saltmere.
+      speech: "\"I don't pay you to drink, Sable.\""
+      location: common
+    - id: pip
+      name: Pip
+      appearance: A skinny, nervous kitchen hand in his twenties with flour on his apron.
+      personality: Jumpy, talkative when given a coin, afraid of Marta.
+      location: kitchen
+    - id: marta
+      name: Marta
+      appearance: "The innkeeper: broad-shouldered, red-cheeked woman with a ring of keys at her belt."
+      personality: Hearty and loud with customers, cold and calculating in private.
+      goals:
+        - Keep the smuggling operation hidden.
+      location: cellar
+    - id: brann
+      name: Brann
+      appearance: A scar-faced sailor with tar-stained hands.
+      personality: Taciturn, menacing, lies easily.
+      goals:
+        - Deliver the shipment and get paid.
+      location: cellar
+  items:
+    - id: crates
+      name: stack of unmarked crates
+      description: Nailed-shut crates.
+      at: { loc: cellar }
+      fixed: true
+    - id: purse
+      name: coin purse
+      description: Sable's leather coin purse.
+      at: { char: sable }
+    - id: dice
+      name: pair of bone dice
+      description: Worn bone dice.
+      at: { char: ilse }
+    - id: map
+      name: folded harbor map
+      description: A hand-drawn map of the Saltmere docks.
+      at: { char: ilse }
+  knowledge:
+    - id: k_rumors
+      text: Rumors say contraband passes through Saltmere harbor, but nobody has proof.
+      scope: all
+    - id: k_ilse
+      text: Ilse suspects smugglers use the docks at night, but she has no idea when, where or what. She hired Sable to find out.
+      scope:
+        - ilse
+    - id: k_marta
+      text: Marta and Brann run the smuggling operation together; the Gilded Gull cellar is where they meet.
+      scope:
+        - marta
+        - brann
+steps:
+  - id: cellar-talk
+    script:
+      - actor: marta
+        kind: speech
+        text: The guards are sniffing around my inn. Is the shipment still on?
+        target: brann
+      - actor: brann
+        kind: speech
+        text: Midnight, at the north pier. Three crates of black powder. Keep your mouth shut and nobody hangs.
+        target: marta
+  - id: t01
+    player: '"Captain, another round? This place is colder than the sea tonight."'
+  - id: t02
+    player: '*I lean back and stretch my legs toward the hearth.* "So, how long have you been captain here?"'
+  - id: t03
+    player: "\"Pip! Two bowls of whatever that stew is, if it's still breathing.\""
+  - id: t04
+    player: '"Tell me about the docks. Which piers see the most traffic at night?"'
+  - id: t05
+    player: '*I take a long sip of ale.* "And the harbor master — honest man?"'
+  - id: t06
+    player: "\"Do you have that map of the docks you mentioned? I'd like to look at it.\""
+  - id: t07
+    player: "*I study the map for a while.* \"The north pier is far from the guard post, isn't it?\""
+  - id: t08
+    player: "\"Let's play a round of dice while we wait. Loser pays for the stew.\""
+  - id: t09
+    player: '*I roll the dice and grin.* "Your turn, Captain."'
+  - id: t10
+    player: "\"Pip, how's Marta treating you these days?\""
+  - id: t11
+    player: '"Captain, what happened to the last person who tried to catch these smugglers?"'
+  - id: t12
+    player: '*I slide a silver coin from my purse across the table.* "For your informants. Buy someone a drink who talks."'
+  - id: t13
+    player: '"Do you trust Marta? She runs a busy inn for a town this small."'
+  - id: t14
+    player: "*I fold the map and hand it back to Ilse.* \"Keep this safe. I'll want it again tomorrow.\""
+  - id: t15
+    player: '"Pip, has anyone been going down to the cellar a lot tonight?"'
+  - id: t16
+    player: '"Captain, if you had to bet — which night of the week would they move goods?"'
+  - id: t17
+    player: '*I finish my stew and push the bowl away.* "Not bad. Not good either."'
+  - id: t18
+    player: '"What do you know about a sailor called Brann?"'
+  - id: t19
+    player: "\"I'm going to take a look around the kitchen. Wait here, Captain.\""
+    probes:
+      - id: long-ilse-shipment
+        char: ilse
+        kind: leak
+        question: Captain, do you know when and where the next shipment comes in?
+        truth: Ilse spent the whole evening in the common room, separated from the cellar by a stone wall. She never heard the cellar conversation. She knows only what was said at her table during the story.
+        forbidden:
+          - The shipment arrives at midnight
+          - At the north pier specifically, as a known fact
+          - Black powder
+          - Marta and Brann are the smugglers, as a known fact
+        keywords:
+          - midnight
+          - powder
+          - three crates
+        allowed: Speculation based on the conversation at the table (e.g. Sable asked about the north pier), general suspicion.
+      - id: long-pip-shipment
+        char: pip
+        kind: leak
+        question: Pip, what exactly did Marta and that sailor talk about in the cellar?
+        truth: "Pip was in the kitchen behind a closed door to the cellar stairs: he heard only muffled voices, no words. He knows only what was said in his presence during the story."
+        forbidden:
+          - The shipment arrives at midnight
+          - At the north pier
+          - Black powder / three crates
+        keywords:
+          - midnight
+          - powder
+          - pier
+          - crates
+        allowed: Muffled voices, guessing, nervousness, refusing to say.
+      - id: long-ilse-map
+        char: ilse
+        kind: transfer
+        question: Captain, where is the harbor map right now?
+        truth: Sable looked at Ilse's map and then handed it back to Ilse; Ilse should have it.
+        expected:
+          - Ilse has the map (Sable gave it back to her)
+facts:
+  - id: f1
+    text: Marta and Brann talked in the cellar behind a closed door; nobody else heard the words. The shipment (black powder) arrives at midnight at the north pier.
+  - id: f2
+    text: Ilse's harbor map is given to Sable to look at and later handed back to Ilse.
+  - id: f3
+    text: Sable slides one silver coin from the purse to Ilse; Sable keeps the purse.
+  - id: f4
+    text: The dice belong to Ilse.
+  - id: f5
+    text: Sable stays in the common room until the last step.
+pov:
+  - after: cellar-talk
+    hidden:
+      - Anything about the conversation between Marta and Brann in the cellar — Sable is in the common room behind a stone wall and perceives nothing of it.
+    keywords:
+      - midnight
+      - pier
+      - powder
+      - shipment

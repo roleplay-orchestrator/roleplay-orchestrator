@@ -2,10 +2,12 @@ node_modules/
 .env
 .env.*
 !.env.example
+ro.config.local.yaml
 data/
-runs/
-*.log
-.DS_Store
 coverage/
 dist/
-runs/queue/
+.DS_Store
+*.tmp
+# runs/ is tracked on purpose: it holds the archived prototype runs (see runs/README.md).
+# Requests waiting for a worker are transient:
+runs/queue/pending/

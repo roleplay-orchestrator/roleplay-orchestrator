@@ -7,6 +7,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { maskDeep, maskSecrets } from '../util/secrets.ts';
 
 export type SpanKind = 'turn' | 'step' | 'llm' | 'rule' | 'state' | 'perception' | 'probe' | 'judge' | 'other';
 
@@ -23,39 +24,7 @@ export interface Span {
   error?: string;
 }
 
-const SECRET_PATTERNS: RegExp[] = [
-  /sk-[A-Za-z0-9_-]{16,}/g,
-  /sk-ant-[A-Za-z0-9_-]{16,}/g,
-  /brk_live_[A-Za-z0-9_-]{8,}/g,
-  /gh[pousr]_[A-Za-z0-9]{20,}/g,
-  /github_pat_[A-Za-z0-9_]{20,}/g,
-  /AIza[0-9A-Za-z_-]{30,}/g,
-  /(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi,
-];
-
-/** Masks known secret shapes in any string. */
-export function maskSecrets(text: string): string {
-  let out = text;
-  for (const re of SECRET_PATTERNS) {
-    out = out.replace(re, (m, p1) => (typeof p1 === 'string' && /bearer/i.test(p1) ? `${p1}***` : '***'));
-  }
-  return out;
-}
-
-function maskDeep(value: unknown, depth = 0): unknown {
-  if (depth > 20) return value;
-  if (typeof value === 'string') return maskSecrets(value);
-  if (Array.isArray(value)) return value.map((v) => maskDeep(v, depth + 1));
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (/^(api[_-]?key|authorization|password|secret|token)$/i.test(k)) out[k] = v ? '***' : v;
-      else out[k] = maskDeep(v, depth + 1);
-    }
-    return out;
-  }
-  return value;
-}
+export { maskSecrets };
 
 export class Tracer {
   readonly traceId: string;

@@ -1,0 +1,80 @@
+# Roleplay Orchestrator — configuration (FR-P1, FR-A3).
+#
+# Layers, later wins: built-in defaults ← this file ← ro.config.local.yaml (gitignored) ← $RO_CONFIG ← CLI flags.
+# Secrets never go here: write ${VAR} or ${VAR:-default} and keep the value in .env or the environment.
+# An api key written inline is refused at load time.
+
+version: 1
+defaultProvider: claw
+
+providers:
+  # Local ClawRouter proxy with free models: `npx @blockrun/clawrouter`
+  claw:
+    baseUrl: ${RO_BASE_URL:-http://localhost:8402/v1}
+    apiKey: ${RO_API_KEY:-x402}
+    concurrency: 6
+    timeoutMs: 180000
+  # File queue: each request is answered by an external worker (an isolated Claude sub-agent per request).
+  queue:
+    transport: queue
+    queueDir: runs/queue
+    concurrency: 8
+    timeoutMs: 10800000
+  # Examples — uncomment and set the variables in .env:
+  # openrouter:
+  #   baseUrl: https://openrouter.ai/api/v1
+  #   apiKey: ${OPENROUTER_API_KEY}
+  #   headers: { HTTP-Referer: https://github.com/roleplay-orchestrator, X-Title: Roleplay Orchestrator }
+  # ollama:
+  #   baseUrl: http://localhost:11434/v1
+  # lmstudio:
+  #   baseUrl: http://localhost:1234/v1
+  # koboldcpp:
+  #   baseUrl: http://localhost:5001/v1
+
+# Short names → provider + model id. structured: how JSON is requested (json_schema | json_object | prompt).
+models:
+  ds-flash: { provider: claw, model: free/deepseek-v4-flash, structured: json_object, contextWindow: 128000 }
+  mistral-l3: { provider: claw, model: free/mistral-large-3-675b, structured: json_object, contextWindow: 128000 }
+  qwen35: { provider: claw, model: free/qwen3.5-122b-a10b, structured: json_object, contextWindow: 128000 }
+  glm47: { provider: claw, model: free/glm-4.7, structured: json_object, contextWindow: 128000 }
+  gpt-oss: { provider: claw, model: free/gpt-oss-120b, structured: json_object, contextWindow: 128000 }
+  sonnet: { provider: queue, model: claude-sonnet, structured: prompt, contextWindow: 200000 }
+  opus: { provider: queue, model: claude-opus, structured: prompt, contextWindow: 200000 }
+
+# Per-role model, generation parameters, prompt template and fallback chain.
+# A namespaced role ("judge:leak") inherits from "judge", which inherits from "default".
+roles:
+  default:
+    model: ${RO_MODEL:-ds-flash}
+    params: { temperature: 0.8, max_tokens: 4000 }
+    refusal: fallback
+  # Reference single-agent mode (FR-X4).
+  baseline:
+    template: baseline.main
+    stream: true
+  # Cheap LLM judge for quick regressions; blind Claude judges give the headline numbers.
+  judge:
+    model: glm47
+    fallbacks: [ds-flash, mistral-l3, qwen35]
+    params: { temperature: 0, max_tokens: 3000 }
+    refusal: error
+  # Prototype engines (proto/), until stages 2–3 replace them.
+  arbiter: { params: { temperature: 0.2, max_tokens: 3000 } }
+  npc: { params: { temperature: 0.9, max_tokens: 3000 } }
+  narrator: { params: { temperature: 0.8, max_tokens: 3000 } }
+  light: { params: { temperature: 0.8, max_tokens: 4000 } }
+
+# USD per 1M tokens; "free/*" matches by prefix. reference/* are notional prices for comparing modes on free models.
+prices:
+  free/*: { input: 0, output: 0 }
+  reference/cheap: { input: 0.28, output: 1.1, cachedInput: 0.028 }
+  reference/strong: { input: 3, output: 15, cachedInput: 0.3 }
+
+# Record & replay of model answers: off | record | replay | auto (replay if recorded, else call and record).
+cache:
+  dir: runs/cache
+  mode: auto
+
+trace:
+  maxBytes: 50000000
