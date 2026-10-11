@@ -75,6 +75,35 @@ describe('game runtime', () => {
   });
 });
 
+describe('game runtime with long-game memory', () => {
+  let fake: FakeLLM | undefined;
+  afterEach(async () => {
+    await fake?.stop();
+    fake = undefined;
+  });
+
+  it('restores a windowed engine with recall from the saved branch; an engine with a chronicler record cannot be restored', async () => {
+    let n = 0;
+    fake = new FakeLLM((req) => (req.body.stream ? { kind: 'sse', chunks: [{ content: `Answer ${++n}.` }] } : { kind: 'json', content: '{"size":"short"}' }));
+    const url = await fake.start();
+    const config = Config.load({ noFiles: true, env: {}, overrides: { providers: { claw: { baseUrl: url } } } });
+    const ctx = { llm: new LLMClient(config.providers()), config, prompts, variant: 'play' };
+    const store = new SessionStore(':memory:');
+    const game = new Game({ store, scenario: f2, ctx, mode: 'gm-v2-recall' });
+    await game.open();
+    await game.say('"Hello?"');
+    await game.say('"Where am I?"');
+    const sw = await game.swipe();
+    expect(sw.text).toBe('Answer 3.');
+    store.close();
+    const other = new SessionStore(':memory:');
+    const sum = new Game({ store: other, scenario: f2, ctx, mode: 'baseline-plan-sum' });
+    await sum.open();
+    await expect(sum.say('"Hello?"')).rejects.toThrow(/cannot restore/);
+    other.close();
+  });
+});
+
 describe('session export', () => {
   it('writes a branch as Markdown and as a SillyTavern chat', () => {
     const s = new SessionStore(':memory:');

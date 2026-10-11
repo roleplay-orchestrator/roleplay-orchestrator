@@ -25,8 +25,7 @@ import {
   type ModelSpec,
   type ProviderConfig,
   type SamplingParams,
-  type Usage,
-} from './types.ts';
+  type Usage, type ToolCall } from './types.ts';
 import type { Tracer } from '../trace/trace.ts';
 
 class Semaphore {
@@ -366,11 +365,12 @@ export class LLMClient {
           reasoning = [reasoning, stripped.thinking].filter(Boolean).join('\n');
         }
         const finishReason: string | undefined = choice?.finish_reason ?? undefined;
+        const toolCalls: ToolCall[] | undefined = Array.isArray(choice?.message?.tool_calls) && choice.message.tool_calls.length ? choice.message.tool_calls : undefined;
         if (finishReason === 'content_filter') {
           throw new LLMError(`Provider content filter (finish_reason=content_filter)`, 'refusal', undefined, content.slice(0, 2000));
         }
         const usage = toUsage(raw.usage, req.messages, content, reasoning);
-        if (!content.trim()) {
+        if (!content.trim() && !toolCalls) {
           // Typical for reasoning models that spent the budget on thinking.
           if (finishReason === 'length' && maxTokens) maxTokens = Math.min(maxTokens * 2, 32_000);
           throw new LLMError(`Empty content (finish_reason=${finishReason})`, 'empty');
@@ -388,6 +388,7 @@ export class LLMClient {
           costUsd: provider.reportsCost && typeof raw.usage?.cost === 'number' ? raw.usage.cost : this.prices.cost(spec.model, usage),
           source: 'live',
           attempts: attempt,
+          ...(toolCalls ? { toolCalls } : {}),
         };
         this.cache?.put({ key, recordedAt: new Date().toISOString(), request: keyInput, result });
         this.account(result, opts.role);

@@ -3,11 +3,27 @@
  * The layer speaks the OpenAI-compatible Chat Completions dialect.
  */
 
-export type ChatRole = 'system' | 'user' | 'assistant';
+export type ChatRole = 'system' | 'user' | 'assistant' | 'tool';
 
 export interface ChatMessage {
   role: ChatRole;
   content: string;
+  /** Assistant turn that called tools (OpenAI function calling). */
+  tool_calls?: ToolCall[];
+  /** Tool result: the call it answers. */
+  tool_call_id?: string;
+}
+
+/** A function the model may call (OpenAI "tools" format). */
+export interface ToolDef {
+  type: 'function';
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+}
+
+export interface ToolCall {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
 }
 
 /** Sampling parameters that roles may set. Unknown provider-specific extras go to `extra`. */
@@ -101,6 +117,8 @@ export interface ChatResult {
   costUsd: number;
   /** Where the answer came from. */
   source: 'live' | 'replay';
+  /** Tools the model called instead of (or besides) answering. */
+  toolCalls?: ToolCall[];
   /** Number of attempts made (1 = first try succeeded). */
   attempts: number;
 }

@@ -215,6 +215,33 @@ describe('long-game memory', () => {
     const rolling = await play({ from: 4, window: 900, summary: 'dropped', rolling: 500 });
     expect(rolling.chronicles).toBeGreaterThan(sum.chronicles);
   });
+
+  it('with recall, lets the GM search the hidden chat word for word once the window drops it', async () => {
+    let n = 0;
+    const next = () => `<plan>p</plan>${n === 0 ? 'Mira gives Hale a brass fish token. ' : ''}${passage(++n)}`;
+    fake = new FakeLLM((req) => {
+      const msgs = req.body.messages as { role: string; content: string }[];
+      if (req.body.stream) return { kind: 'sse', chunks: [{ content: next() }] };
+      if (req.body.tools && msgs.at(-1)!.role !== 'tool') return { kind: 'json', content: '', toolCalls: [{ id: 'r1', name: 'recall', arguments: '{"query":"what token did Mira give"}' }] };
+      return { kind: 'json', content: next() };
+    });
+    const url = await fake.start();
+    const config = Config.load({ noFiles: true, env: {}, overrides: { providers: { claw: { baseUrl: url } } } });
+    const e = new BaselineEngine(s1, { llm: new LLMClient(config.providers()), config, prompts, variant: 's' }, { card: 'gm', plan: true, name: 'baseline-plan-recall', memory: { from: 4, window: 900, recall: true } });
+    await e.start();
+    for (let t = 1; t <= 6; t++) await e.step({ id: `t${t}`, player: `"Turn ${t}."` });
+    // Before the branch nothing changes: plain streamed calls without tools.
+    expect(fake!.requests.slice(0, 3).every((r) => r.body.stream && !r.body.tools)).toBe(true);
+    const withTools = fake!.requests.filter((r) => r.body.tools);
+    expect(withTools.length).toBeGreaterThan(0);
+    const first = withTools[0]!.body.messages as { role: string; content: string }[];
+    expect(first.map((x) => x.content).join('\n')).not.toContain('brass fish token');
+    expect(first.at(-1)!.content).toMatch(/turns are hidden[\s\S]*recall/);
+    // The tool answers with the hidden passage, verbatim, and the turn it came from.
+    const answered = withTools.find((r) => r.body.messages.at(-1).role === 'tool')!.body.messages.at(-1).content as string;
+    expect(answered).toMatch(/^\[turn 1\]\nDetective Hale's turn: "Turn 1\."\nMira gives Hale a brass fish token\./);
+    expect(e.storyLog()).toMatch(/recall "what token did Mira give" → t1/);
+  });
 });
 
 describe('reply size decision', () => {
@@ -244,5 +271,72 @@ describe('reply size decision', () => {
     // The size note of turn a is not kept in the history.
     expect(gm[1]!.slice(0, -1).map((x) => x.content).join('\n')).not.toContain('[Length of this reply');
     expect(e.storyLog()).toContain('[a] size: short');
+  });
+});
+
+describe('agent GM', () => {
+  let fake: FakeLLM | undefined;
+  afterEach(async () => {
+    await fake?.stop();
+    fake = undefined;
+  });
+
+  it('consults a character in isolation, returns the answer to the GM and keeps the character memory', async () => {
+    let gmCalls = 0;
+    fake = new FakeLLM((req) => {
+      const msgs = req.body.messages as { role: string; content: string }[];
+      const last = msgs.at(-1)!.content;
+      if (/decide how long the game master's next reply/.test(last)) return { kind: 'json', content: '{"size":"medium"}' };
+      if (/You are Lydia, a character in an interactive story/.test(last)) return { kind: 'json', content: JSON.stringify({ thought: 'He must not see my letters.', says: 'I am only a guest here.', does: 'She folds her hands.' }) };
+      if (req.body.tools) {
+        gmCalls++;
+        // First round of each turn: ask Lydia; then write the passage from her answer.
+        if (msgs.at(-1)!.role !== 'tool') return { kind: 'json', content: '', toolCalls: [{ id: `c${gmCalls}`, name: 'ask_character', arguments: JSON.stringify({ character: 'lydia', situation: `The detective asks who she is (turn ${gmCalls}).` }) }] };
+        return { kind: 'json', content: 'Lydia said she was only a guest.' };
+      }
+      return { kind: 'json', content: 'x' };
+    });
+    const url = await fake.start();
+    const config = Config.load({ noFiles: true, env: {}, overrides: { providers: { claw: { baseUrl: url } } } });
+    const { OWNER_SIZES } = await import('../src/engine/baseline.ts');
+    const e = new BaselineEngine(s1, { llm: new LLMClient(config.providers()), config, prompts, variant: 's' }, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['plain'], sizer: OWNER_SIZES, writePlan: false, agent: { maxRounds: 3 }, name: 'gm-agent' });
+    await e.start();
+    const o1 = await e.step({ id: 'a', player: '"And who might you be?"' });
+    expect(o1.visible).toBe('Lydia said she was only a guest.');
+    const charReqs = fake!.requests.filter((r) => /You are Lydia, a character/.test(r.body.messages.at(-1).content)).map((r) => r.body.messages.at(-1).content as string);
+    // Lydia sees her own secret and common knowledge, not Edgar's or the director's.
+    expect(charReqs[0]).toContain('wrote her uncle several letters');
+    expect(charReqs[0]).toContain('found dead in his study');
+    expect(charReqs[0]).not.toContain('waistcoat pocket');
+    expect(charReqs[0]).not.toContain('new will');
+    // The GM's second round sees her answer as a tool result.
+    const gmReqs = fake!.requests.filter((r) => r.body.tools);
+    expect(gmReqs[1]!.body.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'c1' });
+    expect(gmReqs[1]!.body.messages.at(-1).content).toContain('I am only a guest here.');
+    expect(gmReqs[0]!.body.messages[0].content).toContain('ask_character');
+    // Next turn she remembers what she said.
+    await e.step({ id: 'b', player: '"Why are you here?"' });
+    const second = fake!.requests.filter((r) => /You are Lydia, a character/.test(r.body.messages.at(-1).content)).at(-1)!.body.messages.at(-1).content as string;
+    expect(second).toContain('I said: I am only a guest here.');
+    expect(e.storyLog()).toContain('ask_character lydia');
+    expect(gmReqs[0]!.body.tool_choice).toBe('auto');
+  });
+
+  it('with force, starts every turn with ask_character and lets the GM write freely afterwards', async () => {
+    fake = new FakeLLM((req) => {
+      const msgs = req.body.messages as { role: string; content: string }[];
+      if (/decide how long the game master's next reply/.test(msgs.at(-1)!.content)) return { kind: 'json', content: '{"size":"short"}' };
+      if (/You are Lydia, a character/.test(msgs.at(-1)!.content)) return { kind: 'json', content: '{"says":"No."}' };
+      if (req.body.tools && msgs.at(-1)!.role !== 'tool') return { kind: 'json', content: '', toolCalls: [{ id: 'f1', name: 'ask_character', arguments: '{"character":"lydia","situation":"Asked."}' }] };
+      return { kind: 'json', content: 'She said no.' };
+    });
+    const url = await fake.start();
+    const config = Config.load({ noFiles: true, env: {}, overrides: { providers: { claw: { baseUrl: url } } } });
+    const { OWNER_SIZES } = await import('../src/engine/baseline.ts');
+    const e = new BaselineEngine(s1, { llm: new LLMClient(config.providers()), config, prompts, variant: 's' }, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['plain'], sizer: OWNER_SIZES, writePlan: false, agent: { maxRounds: 3, force: true }, name: 'gm-agent-force' });
+    await e.start();
+    expect((await e.step({ id: 'a', player: '"Well?"' })).visible).toBe('She said no.');
+    const gmReqs = fake!.requests.filter((r) => r.body.tools);
+    expect(gmReqs.map((r) => r.body.tool_choice)).toEqual([{ type: 'function', function: { name: 'ask_character' } }, 'auto']);
   });
 });

@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 
 export type FakeReply =
-  | { kind: 'json'; content: string; reasoning?: string; finish?: string; usage?: { prompt_tokens: number; completion_tokens: number }; delayMs?: number }
+  | { kind: 'json'; content: string; reasoning?: string; finish?: string; usage?: { prompt_tokens: number; completion_tokens: number }; delayMs?: number; toolCalls?: { id: string; name: string; arguments: string }[] }
   | { kind: 'sse'; chunks: ({ content?: string; reasoning?: string } | { error: unknown } | { wait: number })[]; usage?: { prompt_tokens: number; completion_tokens: number }; finish?: string; noDone?: boolean }
   | { kind: 'http-error'; status: number; body: string; retryAfter?: number };
 
@@ -55,7 +55,18 @@ export class FakeLLM {
       res.writeHead(200, { 'content-type': 'application/json' }).end(
         JSON.stringify({
           model: body.model,
-          choices: [{ index: 0, message: { role: 'assistant', content: reply.content, reasoning_content: reply.reasoning }, finish_reason: reply.finish ?? 'stop' }],
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: reply.content,
+                reasoning_content: reply.reasoning,
+                ...(reply.toolCalls ? { tool_calls: reply.toolCalls.map((t) => ({ id: t.id, type: 'function', function: { name: t.name, arguments: t.arguments } })) } : {}),
+              },
+              finish_reason: reply.finish ?? (reply.toolCalls ? 'tool_calls' : 'stop'),
+            },
+          ],
           usage: reply.usage ?? { prompt_tokens: 10, completion_tokens: 5 },
         }),
       );
