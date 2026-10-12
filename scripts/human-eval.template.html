@@ -1,9 +1,9 @@
-<title>Слепое сравнение ролеплея</title>
+<title>/*TITLE*/</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;1,7..72,400&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
-/* Layout: a reading desk — one pair at a time, two manuscripts side by side (stacked with a switch on phones), a verdict bar under them. */
+/* Layout: an annotated reading desk — one pair at a time, the two texts side by side and split into turns (turn n of A beside turn n of B), a note under every turn, and a summary of the notes next to the verdict. Phones stack one text at a time with a switch. */
 :root {
   --bg: #f3f4f6;
   --paper: #ffffff;
@@ -14,6 +14,9 @@
   --accent-ink: #ffffff;
   --player: #eef2f7;
   --ok: #2e7d4f;
+  --ok-soft: #e3f1e8;
+  --bad: #a63d32;
+  --bad-soft: #f7e4e1;
   --font-prose: "Literata", Georgia, "Times New Roman", serif;
   --font-ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
@@ -21,19 +24,21 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #14181f; --paper: #1b212a; --ink: #e3e7ee; --muted: #9aa3b2; --line: #2c3440;
-    --accent: #7fa8d6; --accent-ink: #0f141a; --player: #222a35; --ok: #6fc391; color-scheme: dark;
+    --accent: #7fa8d6; --accent-ink: #0f141a; --player: #222a35; --ok: #6fc391; --ok-soft: #1d3326;
+    --bad: #e58b7f; --bad-soft: #3a2422; color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
   --bg: #14181f; --paper: #1b212a; --ink: #e3e7ee; --muted: #9aa3b2; --line: #2c3440;
-  --accent: #7fa8d6; --accent-ink: #0f141a; --player: #222a35; --ok: #6fc391; color-scheme: dark;
+  --accent: #7fa8d6; --accent-ink: #0f141a; --player: #222a35; --ok: #6fc391; --ok-soft: #1d3326;
+  --bad: #e58b7f; --bad-soft: #3a2422; color-scheme: dark;
 }
 * { box-sizing: border-box; }
 body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); font-size: 15px; line-height: 1.5; }
-.wrap { max-width: 1240px; margin: 0 auto; padding-inline: 16px; padding-block: 20px 120px; display: grid; gap: 18px; }
+.wrap { max-width: 1240px; margin: 0 auto; padding-inline: 16px; padding-block: 20px 90px; display: grid; gap: 18px; }
 header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 20px; }
 h1 { font-size: 22px; font-weight: 600; margin: 0; text-wrap: balance; }
-.lead { color: var(--muted); max-width: 70ch; margin: 4px 0 0; }
+.lead { color: var(--muted); max-width: 75ch; margin: 4px 0 0; }
 .progress { font-family: var(--font-mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 nav.pairs { display: flex; flex-wrap: wrap; gap: 6px; }
 nav.pairs button { font: 500 13px var(--font-mono); min-width: 40px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); cursor: pointer; }
@@ -42,37 +47,75 @@ nav.pairs button.done::after { content: " ✓"; color: var(--ok); }
 .scene { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
 .scene h2 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
 .scene p { margin: 0; color: var(--muted); max-width: 90ch; }
-.switch { display: none; gap: 6px; }
+.switch { display: none; gap: 6px; position: sticky; top: env(safe-area-inset-top, 0px); z-index: 3; background: var(--bg); padding-block: 6px; }
 .switch button { flex: 1; font: 600 14px var(--font-ui); padding: 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); cursor: pointer; }
 .switch button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.desk { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
-.ms { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
-.ms h3 { margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); font: 600 13px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); position: sticky; top: env(safe-area-inset-top, 0px); background: var(--paper); border-radius: 8px 8px 0 0; }
-.ms .body { padding: 6px 18px 18px; font-family: var(--font-prose); font-size: 16px; line-height: 1.65; }
-.ms .body p { margin: 0.7em 0; max-width: 68ch; }
-.turn { background: var(--player); border-radius: 6px; padding: 8px 12px; margin: 14px 0; font-family: var(--font-ui); font-size: 14px; }
-.turn .who { display: block; font: 500 11px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
-.verdict { position: fixed; left: 0; right: 0; bottom: 0; background: var(--paper); border-top: 1px solid var(--line); padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px)); }
-.verdict .inner { max-width: 1240px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+
+/* The desk: two columns; every turn is one row, so turn n of A sits beside turn n of B. */
+.desk { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 16px; row-gap: 12px; align-items: stretch; }
+.colhead { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 2; background: var(--bg); padding-block: 6px 4px; font: 600 13px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); border-bottom: 2px solid var(--line); }
+.cell { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; min-width: 0; display: flex; flex-direction: column; }
+.cell.shared { grid-column: 1 / -1; }
+.cell.empty { background: transparent; border-style: dashed; color: var(--muted); padding: 14px 16px; font-size: 14px; }
+.cell .tag { display: flex; justify-content: space-between; gap: 8px; padding: 8px 16px 0; font: 500 11px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.cell .text { padding: 4px 18px 12px; font-family: var(--font-prose); font-size: 16px; line-height: 1.65; flex: 1; }
+.cell .text p { margin: 0.6em 0; max-width: 68ch; }
+.player { background: var(--player); border-radius: 6px; padding: 8px 12px; margin: 8px 0 10px; font-family: var(--font-ui); font-size: 14px; line-height: 1.55; white-space: pre-line; }
+.player .who { display: block; font: 500 11px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+.cell[data-mark="bad"] { border-color: var(--bad); box-shadow: inset 3px 0 0 var(--bad); }
+.cell[data-mark="good"] { border-color: var(--ok); box-shadow: inset 3px 0 0 var(--ok); }
+
+/* A note under every turn: two marks and a line of text. */
+.note { border-top: 1px solid var(--line); padding: 8px 12px 10px 16px; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: flex-start; }
+.marks { display: flex; gap: 6px; }
+.marks button { font: 500 13px var(--font-ui); padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
+.marks button[data-mark="bad"][aria-pressed="true"] { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
+.marks button[data-mark="good"][aria-pressed="true"] { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+.note textarea { flex: 1 1 220px; min-width: 0; resize: none; overflow: hidden; font: 14px/1.45 var(--font-ui); padding: 6px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); min-height: 33px; }
+
+/* Summary: the notes of both texts side by side, then the verdict. */
+.summary { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px 16px; display: grid; gap: 14px; scroll-margin-top: 16px; }
+.summary h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.notes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.notes h3 { margin: 0 0 6px; font: 600 13px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.notes ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.notes li a { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; text-decoration: none; color: var(--ink); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); }
+.notes li a:hover { border-color: var(--accent); }
+.notes .when { font: 500 12px var(--font-mono); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.notes .what { min-width: 0; overflow-wrap: anywhere; }
+.notes .what b { font-weight: 600; }
+.notes .what b.bad { color: var(--bad); }
+.notes .what b.good { color: var(--ok); }
+.notes .none { color: var(--muted); font-size: 14px; }
+.decide { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .choices { display: flex; gap: 6px; }
 .choices button { font: 600 14px var(--font-ui); padding: 9px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
 .choices button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.verdict input[type="text"] { flex: 1 1 260px; min-width: 0; font: 14px var(--font-ui); padding: 9px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
-.status { font-size: 13px; color: var(--muted); min-width: 0; }
-button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.decide input[type="text"] { flex: 1 1 260px; min-width: 0; font: 14px var(--font-ui); padding: 9px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+
+/* A slim bar: how many notes so far, a jump to the summary, the save status. */
+.bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 4; background: var(--paper); border-top: 1px solid var(--line); padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px)); }
+.bar .inner { max-width: 1240px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.bar .counts { font: 500 13px var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.bar a { font: 600 14px var(--font-ui); color: var(--accent); text-decoration: none; }
+.status { font-size: 13px; color: var(--muted); min-width: 0; margin-left: auto; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 760px) {
-  .desk { grid-template-columns: 1fr; }
+  .desk { grid-template-columns: minmax(0, 1fr); }
   .switch { display: flex; }
-  .desk[data-show="A"] .ms[data-side="B"], .desk[data-show="B"] .ms[data-side="A"] { display: none; }
+  .colhead { display: none; }
+  .desk[data-show="A"] [data-side="B"], .desk[data-show="B"] [data-side="A"] { display: none; }
+  .notes { grid-template-columns: minmax(0, 1fr); }
+  .status { margin-left: 0; flex-basis: 100%; }
 }
-@media (prefers-reduced-motion: no-preference) { .choices button { transition: background 120ms, color 120ms; } }
+@media (prefers-reduced-motion: no-preference) { .choices button, .marks button { transition: background 120ms, color 120ms, border-color 120ms; } }
 </style>
 
 <div class="wrap">
   <header>
     <div>
-      <h1>Какая история лучше?</h1>
-      <p class="lead">Две системы провели одну и ту же сцену с одинаковыми репликами игрока (выделены серым). Прочитайте обе и выберите ту, в которую вам было бы интереснее играть. Какая система какая — не показано.</p>
+      <h1 id="heading"></h1>
+      <p class="lead" id="lead"></p>
     </div>
     <div class="progress" id="progress">оценено 0 из 0</div>
   </header>
@@ -82,65 +125,192 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
     <button type="button" id="showA" aria-pressed="true">Текст A</button>
     <button type="button" id="showB" aria-pressed="false">Текст B</button>
   </div>
-  <div class="desk" id="desk" data-show="A">
-    <article class="ms" data-side="A"><h3>Текст A</h3><div class="body" id="bodyA"></div></article>
-    <article class="ms" data-side="B"><h3>Текст B</h3><div class="body" id="bodyB"></div></article>
+  <div class="desk" id="desk" data-show="A"></div>
+  <section class="summary" id="summary" aria-labelledby="summaryTitle">
+    <h2 id="summaryTitle">Итог по паре</h2>
+    <div class="notes">
+      <div data-side="A"><h3>Заметки к тексту A</h3><ul id="notesA"></ul></div>
+      <div data-side="B"><h3>Заметки к тексту B</h3><ul id="notesB"></ul></div>
+    </div>
+    <form class="decide" id="verdict">
+      <div class="choices" role="group" aria-label="Выбор">
+        <button type="button" id="choiceA" data-choice="A" aria-pressed="false">A лучше</button>
+        <button type="button" id="choiceTie" data-choice="tie" aria-pressed="false">Равно</button>
+        <button type="button" id="choiceB" data-choice="B" aria-pressed="false">B лучше</button>
+      </div>
+      <input type="text" id="comment" maxlength="800">
+    </form>
+  </section>
+</div>
+
+<div class="bar">
+  <div class="inner">
+    <span class="counts" id="counts">заметок: A 0 · B 0</span>
+    <a href="#summary">К итогу ↓</a>
+    <span class="status" id="status" aria-live="polite">Заметки и голоса сохраняются для Claude.</span>
   </div>
 </div>
 
-<form class="verdict" id="verdict">
-  <div class="inner">
-    <div class="choices" role="group" aria-label="Выбор">
-      <button type="button" id="choiceA" data-choice="A" aria-pressed="false">A лучше</button>
-      <button type="button" id="choiceTie" data-choice="tie" aria-pressed="false">Равно</button>
-      <button type="button" id="choiceB" data-choice="B" aria-pressed="false">B лучше</button>
-    </div>
-    <input type="text" id="comment" placeholder="Почему (по желанию): персонажи, проза, логика, кто что знает…" maxlength="600">
-    <span class="status" id="status" aria-live="polite">Голоса сохраняются для Claude.</span>
-  </div>
-</form>
-
+<script type="application/json" id="eval-config">/*CONFIG*/</script>
 <script type="application/json" id="pairs-data">/*PAIRS*/</script>
 <script>
 (function () {
+  const config = JSON.parse(document.getElementById('eval-config').textContent);
   const pairs = JSON.parse(document.getElementById('pairs-data').textContent);
   const votes = {};
+  const notes = {}; // "<pair>-<side>-<turn>" → { mark, text }
   let current = 0;
   let db = null;
   let me = null;
   const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
-  function paragraphs(text) {
-    const frag = document.createDocumentFragment();
-    for (const chunk of text.split(/\n\s*\n/)) {
-      const p = document.createElement('p');
-      p.textContent = chunk.trim();
-      if (p.textContent) frag.appendChild(p);
-    }
-    return frag;
-  }
-  function renderSide(el, entries) {
-    el.replaceChildren();
+  $('heading').textContent = config.heading;
+  $('lead').textContent = config.lead;
+  $('comment').placeholder = config.placeholder || 'Почему (по желанию)';
+
+  // A transcript → its opening and turns: a player's input with the passages that answer it.
+  function turnsOf(entries) {
+    const out = [];
+    let opening = '';
     for (const e of entries) {
-      if (e.kind === 'player') {
-        const d = document.createElement('div');
-        d.className = 'turn';
-        const w = document.createElement('span');
-        w.className = 'who';
-        w.textContent = 'Игрок';
-        d.appendChild(w);
-        d.appendChild(document.createTextNode(e.text));
-        el.appendChild(d);
-      } else el.appendChild(paragraphs(e.text));
+      if (e.kind === 'player') out.push({ id: e.turn || 't' + (out.length + 1), player: e.text, gm: [] });
+      else if (!out.length) opening += (opening ? '\n\n' : '') + e.text;
+      else out[out.length - 1].gm.push(e.text);
+    }
+    return { opening, turns: out };
+  }
+  function paragraphs(parent, text) {
+    for (const chunk of text.split(/\n\s*\n/)) { const t = chunk.trim(); if (t) parent.appendChild(el('p', null, t)); }
+  }
+  const key = (side, turn) => pairs[current].id + '-' + side + '-' + turn;
+  const turnLabel = (id) => (id === 't0' ? 'Начало' : 'Ход ' + String(id).replace(/^t/, ''));
+
+  function noteBar(side, turnId, cell) {
+    const pairId = pairs[current].id;
+    const k = key(side, turnId);
+    const n = notes[k] || {};
+    const bar = el('div', 'note');
+    const marks = el('div', 'marks');
+    marks.setAttribute('role', 'group');
+    marks.setAttribute('aria-label', 'Отметка к ходу');
+    for (const [mark, label] of [['bad', 'Промах'], ['good', 'Удачно']]) {
+      const b = el('button', null, label);
+      b.type = 'button';
+      b.dataset.mark = mark;
+      b.setAttribute('aria-pressed', String(n.mark === mark));
+      b.addEventListener('click', () => {
+        const cur = notes[k] || { mark: null, text: '' };
+        const next = cur.mark === mark ? null : mark;
+        setNote(pairId, side, turnId, { mark: next, text: ta.value.trim() });
+        for (const x of marks.children) x.setAttribute('aria-pressed', String(x.dataset.mark === next));
+        cell.dataset.mark = next || '';
+      });
+      marks.appendChild(b);
+    }
+    const ta = el('textarea');
+    ta.id = 'note-' + k;
+    ta.rows = 1;
+    ta.placeholder = 'Заметка к этому ходу…';
+    ta.setAttribute('aria-label', 'Заметка: текст ' + side + ', ' + turnLabel(turnId).toLowerCase());
+    ta.value = n.text || '';
+    const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 2 + 'px'; };
+    let timer = null;
+    const commit = () => { clearTimeout(timer); const cur = notes[k] || { mark: null, text: '' }; if ((cur.text || '') !== ta.value.trim()) setNote(pairId, side, turnId, { mark: cur.mark || null, text: ta.value.trim() }); };
+    ta.addEventListener('input', () => { grow(); clearTimeout(timer); timer = setTimeout(commit, 900); });
+    ta.addEventListener('blur', commit);
+    requestAnimationFrame(grow);
+    bar.append(marks, ta);
+    cell.dataset.mark = n.mark || '';
+    return bar;
+  }
+
+  function turnCell(side, turnId, turn) {
+    const cell = el('article', 'cell');
+    cell.dataset.side = side;
+    cell.id = 'cell-' + side + '-' + turnId;
+    const tag = el('div', 'tag');
+    tag.append(el('span', null, turnLabel(turnId)), el('span', null, 'Текст ' + side));
+    cell.appendChild(tag);
+    const text = el('div', 'text');
+    if (turn.player != null) {
+      const p = el('div', 'player');
+      p.append(el('span', 'who', 'Игрок'), document.createTextNode(turn.player));
+      text.appendChild(p);
+    }
+    for (const g of turn.gm) paragraphs(text, g);
+    cell.append(text, noteBar(side, turnId, cell));
+    return cell;
+  }
+
+  function renderDesk() {
+    const p = pairs[current];
+    const desk = $('desk');
+    desk.replaceChildren();
+    const a = turnsOf(p.A), b = turnsOf(p.B);
+    for (const side of ['A', 'B']) { const h = el('div', 'colhead', 'Текст ' + side); h.dataset.side = side; desk.appendChild(h); }
+    if (a.opening && a.opening === b.opening) {
+      const cell = el('article', 'cell shared');
+      const tag = el('div', 'tag');
+      tag.append(el('span', null, 'Начало сцены'), el('span', null, 'одинаково в A и B'));
+      const text = el('div', 'text');
+      paragraphs(text, a.opening);
+      cell.append(tag, text);
+      desk.appendChild(cell);
+    } else if (a.opening || b.opening) {
+      desk.append(turnCell('A', 't0', { gm: [a.opening] }), turnCell('B', 't0', { gm: [b.opening] }));
+    }
+    const ids = [];
+    for (const t of [...a.turns, ...b.turns]) if (!ids.includes(t.id)) ids.push(t.id);
+    for (const id of ids) {
+      for (const [side, s] of [['A', a], ['B', b]]) {
+        const t = s.turns.find((x) => x.id === id);
+        if (t) desk.appendChild(turnCell(side, id, t));
+        else { const e = el('div', 'cell empty', 'В тексте ' + side + ' этого хода нет.'); e.dataset.side = side; desk.appendChild(e); }
+      }
     }
   }
+
+  function renderSummary() {
+    const p = pairs[current];
+    let counts = { A: 0, B: 0 };
+    for (const side of ['A', 'B']) {
+      const ul = $('notes' + side);
+      ul.replaceChildren();
+      const mine = Object.entries(notes)
+        .filter(([k, n]) => k.startsWith(p.id + '-' + side + '-') && (n.mark || n.text))
+        .map(([k, n]) => ({ turn: k.slice((p.id + '-' + side + '-').length), ...n }))
+        .sort((x, y) => Number(x.turn.replace(/^t/, '')) - Number(y.turn.replace(/^t/, '')));
+      counts[side] = mine.length;
+      if (!mine.length) { ul.appendChild(el('li', 'none', 'Пока нет заметок.')); continue; }
+      for (const n of mine) {
+        const li = el('li');
+        const a = el('a');
+        a.href = '#cell-' + side + '-' + n.turn;
+        a.addEventListener('click', (e) => {
+          e.preventDefault();
+          if (window.matchMedia('(max-width: 760px)').matches) setShow(side);
+          const target = $('cell-' + side + '-' + n.turn);
+          if (target) { target.scrollIntoView({ block: 'start', behavior: 'smooth' }); const t = target.querySelector('textarea'); if (t) t.focus({ preventScroll: true }); }
+        });
+        const what = el('span', 'what');
+        if (n.mark) what.appendChild(el('b', n.mark, n.mark === 'bad' ? 'Промах' : 'Удачно'));
+        if (n.mark && n.text) what.appendChild(document.createTextNode(' — '));
+        if (n.text) what.appendChild(document.createTextNode(n.text));
+        a.append(el('span', 'when', turnLabel(n.turn)), what);
+        li.appendChild(a);
+        ul.appendChild(li);
+      }
+    }
+    $('counts').textContent = 'заметок: A ' + counts.A + ' · B ' + counts.B;
+  }
+
   function renderNav() {
     const nav = $('nav');
     nav.replaceChildren();
     pairs.forEach((p, i) => {
-      const b = document.createElement('button');
+      const b = el('button', null, String(i + 1));
       b.type = 'button';
-      b.textContent = String(i + 1);
       b.setAttribute('aria-label', 'Пара ' + (i + 1));
       if (i === current) b.setAttribute('aria-current', 'true');
       if (votes[p.id]) b.classList.add('done');
@@ -152,22 +322,39 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   }
   function renderVerdict() {
     const v = votes[pairs[current].id];
-    for (const id of ['choiceA', 'choiceTie', 'choiceB']) {
-      const b = $(id);
-      b.setAttribute('aria-pressed', String(!!v && v.choice === b.dataset.choice));
-    }
-    $('comment').value = (v && v.comment) || '';
+    for (const id of ['choiceA', 'choiceTie', 'choiceB']) { const b = $(id); b.setAttribute('aria-pressed', String(!!v && v.choice === b.dataset.choice)); }
+    if (document.activeElement !== $('comment')) $('comment').value = (v && v.comment) || '';
   }
   function show(i) {
     current = i;
     const p = pairs[i];
     $('scene').querySelector('h2').textContent = 'Пара ' + (i + 1) + ' · ' + p.title;
     $('scene').querySelector('p').textContent = p.setting;
-    renderSide($('bodyA'), p.A);
-    renderSide($('bodyB'), p.B);
+    renderDesk();
+    renderSummary();
     renderNav();
     renderVerdict();
     window.scrollTo({ top: 0 });
+  }
+  function setShow(side) {
+    $('desk').dataset.show = side;
+    $('showA').setAttribute('aria-pressed', String(side === 'A'));
+    $('showB').setAttribute('aria-pressed', String(side === 'B'));
+  }
+
+  // One write at a time per document: a note's writes are chained; the latest value wins.
+  // The pair is passed in, so a late save (a debounce firing after a switch) still lands on its own pair.
+  const chains = {};
+  function setNote(pairId, side, turn, n) {
+    const k = pairId + '-' + side + '-' + turn;
+    notes[k] = n;
+    renderSummary();
+    if (!db) { $('status').textContent = 'Сохранение недоступно в этом просмотре: заметки видны только здесь.'; return; }
+    const doc = { pair: pairId, side, turn, mark: n.mark || null, text: n.text || '', by: me, at: new Date().toISOString() };
+    chains[k] = (chains[k] || Promise.resolve()).then(() => db.doc('notes/' + k).set(doc)).then(
+      () => { $('status').textContent = 'Заметка сохранена.'; },
+      (e) => { $('status').textContent = 'Заметка не сохранилась: ' + ((e && e.message) || 'ошибка') + '. Измените её ещё раз, чтобы повторить.'; },
+    );
   }
   async function save(choice) {
     const p = pairs[current];
@@ -179,20 +366,15 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
     if (!db) { $('status').textContent = 'Сохранение недоступно в этом просмотре: голос виден только здесь.'; return; }
     try {
       await db.doc('votes/' + p.id).set(Object.assign({ pair: p.id, by: me }, v));
-      $('status').textContent = 'Сохранено (пара ' + (current + 1) + ').';
-      if (choice && current < pairs.length - 1 && !votes[pairs[current + 1].id]) setTimeout(() => show(current + 1), 400);
+      $('status').textContent = 'Голос сохранён (пара ' + (current + 1) + ').';
     } catch (e) {
-      $('status').textContent = 'Не удалось сохранить: ' + ((e && e.message) || 'ошибка') + '. Попробуйте ещё раз.';
+      $('status').textContent = 'Голос не сохранился: ' + ((e && e.message) || 'ошибка') + '. Попробуйте ещё раз.';
     }
   }
   for (const id of ['choiceA', 'choiceTie', 'choiceB']) $(id).addEventListener('click', () => save($(id).dataset.choice));
   $('comment').addEventListener('change', () => { if (votes[pairs[current].id]) save(null); });
   $('verdict').addEventListener('submit', (e) => { e.preventDefault(); save(null); });
-  for (const side of ['A', 'B']) $('show' + side).addEventListener('click', () => {
-    $('desk').dataset.show = side;
-    $('showA').setAttribute('aria-pressed', String(side === 'A'));
-    $('showB').setAttribute('aria-pressed', String(side === 'B'));
-  });
+  for (const side of ['A', 'B']) $('show' + side).addEventListener('click', () => setShow(side));
 
   show(0);
   (async () => {
@@ -200,15 +382,36 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
     const user = await window.claude.use('user');
     if (user) { try { me = await user.id(); } catch (e) { me = null; } }
     db = await window.claude.use('db');
-    if (!db) { $('status').textContent = 'Войдите в claude.ai, чтобы голоса сохранялись.'; return; }
+    if (!db) { $('status').textContent = 'Войдите в claude.ai, чтобы заметки и голоса сохранялись.'; return; }
+    const dataOf = (d) => (typeof d.data === 'function' ? d.data() : d.data);
     db.collection('votes').onSnapshot((snap) => {
-      const docs = (snap && snap.docs) || [];
-      for (const d of docs) {
-        const data = typeof d.data === 'function' ? d.data() : d.data;
-        if (data && data.pair) votes[data.pair] = { choice: data.choice, comment: data.comment, at: data.at };
-      }
+      for (const d of (snap && snap.docs) || []) { const data = dataOf(d); if (data && data.pair) votes[data.pair] = { choice: data.choice, comment: data.comment, at: data.at }; }
       renderNav();
       renderVerdict();
+    });
+    db.collection('notes').onSnapshot((snap) => {
+      let fresh = false;
+      for (const d of (snap && snap.docs) || []) {
+        const data = dataOf(d);
+        if (!data || !data.pair) continue;
+        const k = data.pair + '-' + data.side + '-' + data.turn;
+        if (!notes[k]) { notes[k] = { mark: data.mark || null, text: data.text || '' }; fresh = true; }
+      }
+      // Notes loaded after the first render: draw them into the current pair without touching what is being typed.
+      if (fresh) {
+        const p = pairs[current];
+        for (const [k, n] of Object.entries(notes)) {
+          if (!k.startsWith(p.id + '-')) continue;
+          const [side, turn] = k.slice(p.id.length + 1).split('-');
+          const cell = $('cell-' + side + '-' + turn);
+          if (!cell) continue;
+          const ta = cell.querySelector('textarea');
+          if (ta && document.activeElement !== ta && !ta.value) { ta.value = n.text || ''; ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 2 + 'px'; }
+          for (const b of cell.querySelectorAll('.marks button')) b.setAttribute('aria-pressed', String(b.dataset.mark === n.mark));
+          cell.dataset.mark = n.mark || '';
+        }
+        renderSummary();
+      }
     });
   })();
 })();

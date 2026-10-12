@@ -1,0 +1,161 @@
+{
+  "description": "Words a medieval-fantasy local would not know: modern technology, materials, clothing and institutions. Each entry is a regular-expression word stem (case-insensitive, matched at word start); 'not' lists phrases where the word is period-normal. Used by src/bench/anachronism.ts on NPC speech only.",
+  "terms": [
+    {
+      "id": "train",
+      "re": "trains?\\b"
+    },
+    {
+      "id": "rail",
+      "re": "(rails|railway|railroad|rail line|rail road|railed)\\b",
+      "not": [
+        "altar rail",
+        "communion rail"
+      ]
+    },
+    {
+      "id": "track",
+      "re": "tracks?\\b",
+      "only": [
+        "iron track",
+        "train track",
+        "railway track",
+        "metal track",
+        "on tracks",
+        "the tracks",
+        "tracks of iron"
+      ]
+    },
+    {
+      "id": "locomotive",
+      "re": "locomotives?\\b"
+    },
+    {
+      "id": "steam-engine",
+      "re": "steam (engine|carriage|wagon|train|machine)s?\\b"
+    },
+    {
+      "id": "engine",
+      "re": "engines?\\b",
+      "not": [
+        "siege engine"
+      ]
+    },
+    {
+      "id": "motor",
+      "re": "motor(s|car|cars|ized)?\\b"
+    },
+    {
+      "id": "car",
+      "re": "(cars?|automobiles?)\\b",
+      "not": [
+        "car of"
+      ]
+    },
+    {
+      "id": "bus",
+      "re": "bus(es)?\\b"
+    },
+    {
+      "id": "battery",
+      "re": "batter(y|ies)\\b"
+    },
+    {
+      "id": "electric",
+      "re": "electric(al|ity)?\\b"
+    },
+    {
+      "id": "plug",
+      "re": "(plug|socket|charger|outlet)s?\\b",
+      "not": [
+        "to the socket",
+        "candle socket",
+        "eye socket",
+        "sockets of",
+        "its socket",
+        "the socket of"
+      ]
+    },
+    {
+      "id": "phone",
+      "re": "(tele)?phones?\\b|smartphones?\\b|cellphones?\\b"
+    },
+    {
+      "id": "screen",
+      "re": "screens?\\b",
+      "not": [
+        "rood screen",
+        "folding screen",
+        "privacy screen"
+      ]
+    },
+    {
+      "id": "plastic",
+      "re": "plastics?\\b"
+    },
+    {
+      "id": "rubber",
+      "re": "rubber\\b"
+    },
+    {
+      "id": "synthetic",
+      "re": "(nylon|polyester|synthetic)\\b"
+    },
+    {
+      "id": "jeans",
+      "re": "(jeans|denim)\\b"
+    },
+    {
+      "id": "sneakers",
+      "re": "sneakers?\\b|trainers\\b"
+    },
+    {
+      "id": "hoodie",
+      "re": "hood(ie|y)s?\\b"
+    },
+    {
+      "id": "zipper",
+      "re": "zip(per)?s?\\b"
+    },
+    {
+      "id": "station",
+      "re": "(train station|railway station|bus station|stations?)\\b",
+      "not": [
+        "way station",
+        "post station",
+        "posting station",
+        "station in life",
+        "your station",
+        "his station",
+        "her station",
+        "my station",
+        "their station",
+        "of station"
+      ]
+    },
+    {
+      "id": "ticket",
+      "re": "tickets?\\b"
+    },
+    {
+      "id": "computer",
+      "re": "(computers?|internet|wifi|wi-fi|e-?mail)\\b"
+    },
+    {
+      "id": "photo",
+      "re": "(photo(graph)?s?|cameras?)\\b"
+    },
+    {
+      "id": "aircraft",
+      "re": "(airplanes?|aeroplanes?|planes? that fl)"
+    },
+    {
+      "id": "gun",
+      "re": "(guns?|rifles?|pistols?|bullets?)\\b"
+    },
+    {
+      "id": "signal",
+      "re": "(signal bars|no signal|reception)\\b"
+    }
+  ]
+}

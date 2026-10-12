@@ -75,6 +75,8 @@ export const WorldZ = z
     characters: z.array(CharacterZ).min(1),
     items: z.array(ItemZ).default([]),
     knowledge: z.array(KnowledgeZ).default([]),
+    /** A real character card (CCv3/CCv2 JSON, path from the repository root) the game master plays instead of the card built from this world; the world then only names the player and the cast for the bench (src/cards/import.ts). */
+    card: Text.optional(),
   })
   .strict();
 

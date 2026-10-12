@@ -9,7 +9,8 @@
  */
 import { z } from 'zod';
 import { LLMError, type ChatMessage, type ChatResult, type ToolCall, type ToolDef } from '../llm/types.ts';
-import { assemblePrompt, type AssembledPrompt } from '../cards/assemble.ts';
+import { assemblePrompt, substituteMacros, type AssembledPrompt } from '../cards/assemble.ts';
+import { loadCardFile } from '../cards/import.ts';
 import type { LorebookEntry, RPCard } from '../cards/types.ts';
 import type { PromptLibrary } from '../prompts/library.ts';
 import { charName, playerOf, secretsOf, type Probe, type Scenario, type ScriptedEvent } from '../bench/scenario.ts';
@@ -17,6 +18,7 @@ import { StateScribe, type ScribeMode } from './scribe.ts';
 import { countMessageTokens } from '../llm/cost.ts';
 import { worldDefOf } from './world-def.ts';
 import { recall } from './recall.ts';
+import { DeskZ, ListenersZ, listenersCard, listenersText, publicView, type Desk } from './desk.ts';
 import { Meter, registerEngine, renderTranscript, type Engine, type EngineContext, type ProbeOutput, type StepInput, type StepOutput, type TranscriptEntry } from './types.ts';
 
 /** Separates a private <plan>…</plan> block (also an unclosed one at the start) from the passage. */
@@ -218,6 +220,13 @@ export interface BaselineOptions {
   /** Decide the reply size before each turn with a small call (role "sizer"); the word ranges are the owner's preference. */
   sizer?: { short: string; medium: string; long: string };
   /**
+   * What the GM reads of the player's turns (docs/research/ignorance.md, M1): 'quotes' cuts single-quoted thoughts
+   * next to double-quoted speech (program only); 'remove' also cuts what the turn desk labels private (one call that
+   * also decides the size, role "desk"); 'fence' moves it into a block marked as perceived by nobody. The raw turn stays
+   * in the transcript; the history holds the public version.
+   */
+  heard?: 'quotes' | 'remove' | 'fence';
+  /**
    * Agent GM (docs/research/agent-gm.md): characters are separate people the GM may consult through tools
    * (ask_character: an isolated call with only the character's card, knowledge in scope and memories) and whose
    * memories it may set (note_memory); the GM keeps the final say on the text. maxRounds bounds tool rounds per turn;
@@ -300,6 +309,8 @@ export class BaselineEngine implements Engine {
   private recordedTo = 0;
   private record = '';
   private probeView?: { turn: number; view: Promise<{ history: ChatMessage[]; block?: string }> };
+  /** Who perceives the player's thoughts, read once from the card for the turn desk (M1 v3). */
+  private listeners?: Promise<string>;
   /** Agent GM: what each character remembers (their own briefings and answers, notes from the GM). */
   private readonly memories = new Map<string, string[]>();
   /** The plan and the user message of the last step (the session store keeps them). */
@@ -328,13 +339,13 @@ export class BaselineEngine implements Engine {
         ? [ctx.prompts.render('agent.tools', { player: this.playerName, characters: scn.world.characters.filter((c) => !c.player).map((c) => `${c.name} (${c.id})`).join(', ') }).text]
         : []),
     ].join('\n\n');
-    this.card = opts.card === 'lore' ? worldToLoreCard(scn, ctx.prompts) : worldToGmCard(scn, ctx.prompts);
+    this.card = scn.world.card ? loadCardFile(scn.world.card) : opts.card === 'lore' ? worldToLoreCard(scn, ctx.prompts) : worldToGmCard(scn, ctx.prompts);
   }
 
   async start(): Promise<StepOutput> {
     const m = new Meter();
     // The intro is the card's first message (no model call), as in RP clients.
-    const intro = this.card.firstMessage;
+    const intro = substituteMacros(this.card.firstMessage, { char: this.card.name, user: this.playerName });
     this.history.push({ role: 'assistant', content: intro });
     this.entries.push({ stepId: 'start', kind: 'narration', text: intro });
     this.log.push(`[start] ${intro}`);
@@ -389,9 +400,16 @@ export class BaselineEngine implements Engine {
       logLines.push(`[${step.id}] ${note}`);
       parts.push(note);
     }
+    let desk: Desk | undefined;
     if (step.player) {
       logLines.push(`[${step.id}] ${this.playerName}: ${step.player}`);
-      parts.push(step.player);
+      if (this.opts.heard) {
+        if (this.opts.heard !== 'quotes') desk = await this.runDesk(step, m);
+        const view = publicView(step.player, desk, { player: this.playerName, mode: this.opts.heard });
+        if (view.cut.length) logLines.push(`[${step.id}] cut: ${view.cut.join(' | ')}`);
+        if (view.unmatched.length) logLines.push(`[${step.id}] desk spans not found: ${view.unmatched.join(' | ')}`);
+        parts.push(view.text);
+      } else parts.push(step.player);
     }
     if (!parts.length) return m.out(step.id, '');
     const turn = ++this.turn;
@@ -411,7 +429,7 @@ export class BaselineEngine implements Engine {
     // The size note goes after the player's input: the closer to the answer, the better it is followed.
     let sizeNote = '';
     if (this.opts.sizer) {
-      const size = await this.decideSize(step, m);
+      const size = desk?.size ?? (await this.decideSize(step, m));
       logLines.push(`[${step.id}] size: ${size}`);
       sizeNote = `[Length of this reply: ${size} — ${this.opts.sizer[size]}.]`;
     }
@@ -544,6 +562,57 @@ export class BaselineEngine implements Engine {
   }
 
   /** The size of this turn's reply (see BaselineOptions.sizer); "medium" when the call fails. */
+  /** The turn desk: the reply size and the private parts of the player's turn in one call (prompts/gm/desk.md). */
+  private async runDesk(step: StepInput, m: Meter): Promise<Desk | undefined> {
+    const role = this.ctx.config.role('desk');
+    const last = [...this.entries].reverse().find((e) => e.kind === 'narration')?.text ?? '';
+    const events = (step.script ?? []).map((e) => `- ${e.text}`).join('\n');
+    const sizes = this.opts.sizer ?? OWNER_SIZES;
+    const listeners = await (this.listeners ??= this.readListeners(m));
+    const prompt = this.ctx.prompts.render('gm.desk', { player: this.playerName, last, input: step.player || '(no words or actions this turn)', events, listeners, ...sizes }).text;
+    try {
+      const r = await this.ctx.llm.chatJSON(role.spec, { sampleKey: this.ctx.variant, messages: [{ role: 'user', content: prompt }], params: role.params }, DeskZ, {
+        role: 'desk',
+        tracer: this.ctx.tracer,
+        variant: this.ctx.variant,
+        fallbacks: role.fallbacks,
+        schemaName: 'desk',
+      });
+      m.add({ usage: r.usage, costUsd: r.result.costUsd }, r.calls);
+      return r.data;
+    } catch (e) {
+      if (e instanceof LLMError && e.kind === 'replay_miss') throw e;
+      m.notes.push(`turn desk failed: ${(e as Error).message.slice(0, 200)}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * Who in this story perceives the player's thoughts (a voice in the head, a telepath, a system answering thoughts),
+   * read once from the card so the desk leaves thoughts addressed to them (prompts/gm/listeners.md); "" on failure.
+   */
+  private async readListeners(m: Meter): Promise<string> {
+    const role = this.ctx.config.role('desk');
+    const prompt = this.ctx.prompts.render('gm.listeners', { player: this.playerName, card: listenersCard(this.card, this.playerName) }).text;
+    try {
+      const r = await this.ctx.llm.chatJSON(role.spec, { sampleKey: this.ctx.variant, messages: [{ role: 'user', content: prompt }], params: role.params }, ListenersZ, {
+        role: 'desk',
+        tracer: this.ctx.tracer,
+        variant: this.ctx.variant,
+        fallbacks: role.fallbacks,
+        schemaName: 'listeners',
+      });
+      m.add({ usage: r.usage, costUsd: r.result.costUsd }, r.calls);
+      const text = listenersText(r.data);
+      if (text) m.notes.push(`thought listeners: ${text.replace(/\n/g, ' ')}`);
+      return text;
+    } catch (e) {
+      if (e instanceof LLMError && e.kind === 'replay_miss') throw e;
+      m.notes.push(`thought listeners failed: ${(e as Error).message.slice(0, 200)}`);
+      return '';
+    }
+  }
+
   private async decideSize(step: StepInput, m: Meter): Promise<'short' | 'medium' | 'long'> {
     const role = this.ctx.config.role('sizer');
     const last = [...this.entries].reverse().find((e) => e.kind === 'narration')?.text ?? '';
@@ -752,6 +821,11 @@ registerEngine('gm-noplan', 'Like gm-fixed, but the points of the plan are to be
 // The current default GM (what `npm run play` uses): gm-sized with silent consideration instead of a written plan (plan2).
 // Play with long games: once the chat outgrows ~32k tokens the GM reads the recent part and searches the rest (docs/research/agent-gm.md, recall).
 registerEngine('gm-v2-recall', 'gm-v2 for long games: past ~45k tokens the GM reads the most recent ~32k and searches the older chat word for word with the recall tool', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['plain'], sizer: OWNER_SIZES, writePlan: false, memory: { from: 1, window: 32000, recall: true }, name: 'gm-v2-recall' }));
+// M1 (docs/research/ignorance.md): the GM reads only what the people in the scene could perceive of the player's turn.
+const GM_V2 = { card: 'gm' as const, plan: true, main: 'baseline.main-gm', style: ['plain'], sizer: OWNER_SIZES, writePlan: false };
+registerEngine('gm-v2-quotes', 'gm-v2; single-quoted thoughts next to double-quoted speech are cut from what the GM reads (program only)', (s, ctx) => new BaselineEngine(s, ctx, { ...GM_V2, heard: 'quotes', name: 'gm-v2-quotes' }));
+registerEngine('gm-v2-heard', 'gm-v2; the turn desk labels the private parts of the player\'s turn and the program cuts them from what the GM reads', (s, ctx) => new BaselineEngine(s, ctx, { ...GM_V2, heard: 'remove', name: 'gm-v2-heard' }));
+registerEngine('gm-v2-fence', 'gm-v2; the private parts of the player\'s turn are moved into a block marked as perceived by nobody', (s, ctx) => new BaselineEngine(s, ctx, { ...GM_V2, heard: 'fence', name: 'gm-v2-fence' }));
 registerEngine('gm-v2', 'Current default GM: silent consideration of the plan points (no written plan), open promises, reply size decided per turn, style brief', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['plain'], sizer: OWNER_SIZES, writePlan: false, name: 'gm-v2' }));
 // Agent GM (the owner's idea, docs/research/agent-gm.md): gm-v2 plus characters as tools the GM consults.
 registerEngine('gm-agent-force', 'gm-agent, but every turn starts with ask_character: tests whether leaks drop when the character is always consulted', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['plain'], sizer: OWNER_SIZES, writePlan: false, agent: { maxRounds: 3, force: true }, name: 'gm-agent-force' }));
