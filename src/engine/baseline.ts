@@ -19,6 +19,8 @@ import { countMessageTokens } from '../llm/cost.ts';
 import { worldDefOf } from './world-def.ts';
 import { recall } from './recall.ts';
 import { DeskZ, ListenersZ, listenersCard, listenersText, publicView, type Desk } from './desk.ts';
+import { CanonLedger, DecisionZ, canonFootnote, canonNote, parseOverrides, spokenWith, stripFootnote, type CanonRow, type Thing } from './canon.ts';
+import { loadLexicon, quoted, termsIn, type Term } from '../bench/anachronism.ts';
 import { Meter, registerEngine, renderTranscript, type Engine, type EngineContext, type ProbeOutput, type StepInput, type StepOutput, type TranscriptEntry } from './types.ts';
 
 /** Separates a private <plan>…</plan> block (also an unclosed one at the start) from the passage. */
@@ -227,6 +229,13 @@ export interface BaselineOptions {
    */
   heard?: 'quotes' | 'remove' | 'fence';
   /**
+   * First-contact canon (docs/research/ignorance.md, M2): things the player names aloud or shows that the people of the
+   * story may not know are settled once by a separate call (role "canon") and kept for the branch; the GM gets a note
+   * after the input while they are in play. The desk runs (with or without cutting). footnote: 'show' appends the
+   * owner's OOC footnote for unsure decisions to the reply; 'log' only logs it (bench runs).
+   */
+  canon?: { footnote?: 'show' | 'log' };
+  /**
    * Agent GM (docs/research/agent-gm.md): characters are separate people the GM may consult through tools
    * (ask_character: an isolated call with only the character's card, knowledge in scope and memories) and whose
    * memories it may set (note_memory); the GM keeps the final say on the text. maxRounds bounds tool rounds per turn;
@@ -311,11 +320,17 @@ export class BaselineEngine implements Engine {
   private probeView?: { turn: number; view: Promise<{ history: ChatMessage[]; block?: string }> };
   /** Who perceives the player's thoughts, read once from the card for the turn desk (M1 v3). */
   private listeners?: Promise<string>;
+  /** First-contact canon of this branch (M2): settled things and the player's own ((canon: …)) points. */
+  private readonly canon = new CanonLedger();
+  private readonly userCanon: string[] = [];
+  private lexicon?: Term[];
   /** Agent GM: what each character remembers (their own briefings and answers, notes from the GM). */
   private readonly memories = new Map<string, string[]>();
   /** The plan and the user message of the last step (the session store keeps them). */
   lastPlan?: string;
   lastSent?: string;
+  /** Canon settled on the last step (M2): new decisions and the player's ((canon: …)) points, kept by the session on the player's node. */
+  lastCanon?: { rows: CanonRow[]; user: string[] };
 
   constructor(
     private readonly scn: Scenario,
@@ -345,7 +360,8 @@ export class BaselineEngine implements Engine {
   async start(): Promise<StepOutput> {
     const m = new Meter();
     // The intro is the card's first message (no model call), as in RP clients.
-    const intro = substituteMacros(this.card.firstMessage, { char: this.card.name, user: this.playerName });
+    const greetings = [this.card.firstMessage, ...(this.card.alternateGreetings ?? [])];
+    const intro = substituteMacros(greetings[this.scn.world.greeting ?? 0] ?? this.card.firstMessage, { char: this.card.name, user: this.playerName });
     this.history.push({ role: 'assistant', content: intro });
     this.entries.push({ stepId: 'start', kind: 'narration', text: intro });
     this.log.push(`[start] ${intro}`);
@@ -395,21 +411,54 @@ export class BaselineEngine implements Engine {
     const m = new Meter();
     const parts: string[] = [];
     const logLines: string[] = [];
+    const t0 = Date.now();
+    this.note('turn', { turn: step.id, mode: this.mode, input: step.player ?? '' });
     if (step.script?.length) {
       const note = this.ctx.prompts.render('baseline.director-note', directorNoteData(this.scn, step.script)).text;
       logLines.push(`[${step.id}] ${note}`);
       parts.push(note);
     }
     let desk: Desk | undefined;
+    let newCanon: CanonRow[] = [];
+    let canonText = '';
+    this.lastCanon = undefined;
+    const userNow: string[] = [];
     if (step.player) {
       logLines.push(`[${step.id}] ${this.playerName}: ${step.player}`);
+      let input = step.player;
+      if (this.opts.canon) {
+        const o = parseOverrides(input);
+        input = o.text;
+        for (const x of o.overrides) {
+          this.userCanon.push(x);
+          userNow.push(x);
+          this.note('canon.player', { text: x });
+          logLines.push(`[${step.id}] canon set by the player: ${x}`);
+        }
+      }
+      if ((this.opts.heard && this.opts.heard !== 'quotes') || this.opts.canon) desk = await this.runDesk(step, input, m);
+      let heardText = input;
       if (this.opts.heard) {
-        if (this.opts.heard !== 'quotes') desk = await this.runDesk(step, m);
-        const view = publicView(step.player, desk, { player: this.playerName, mode: this.opts.heard });
+        const view = publicView(input, desk, { player: this.playerName, mode: this.opts.heard });
         if (view.cut.length) logLines.push(`[${step.id}] cut: ${view.cut.join(' | ')}`);
         if (view.unmatched.length) logLines.push(`[${step.id}] desk spans not found: ${view.unmatched.join(' | ')}`);
-        parts.push(view.text);
-      } else parts.push(step.player);
+        heardText = view.text;
+        if (desk) this.note('desk', { size: desk.size, why: desk.why, spoke: desk.spoke, cut: view.cut, unseen: view.unseen, unmatched: view.unmatched, things: desk.things ?? [] });
+      } else if (desk) this.note('desk', { size: desk.size, why: desk.why, spoke: desk.spoke, cut: [], things: desk.things ?? [] });
+      parts.push(heardText || `[${this.playerName} says and does nothing this turn.]`);
+      if (this.opts.canon) {
+        newCanon = await this.settleCanon(desk, heardText, step.id, m, logLines);
+        if (newCanon.length || userNow.length) this.lastCanon = { rows: newCanon, user: userNow };
+        const last = [...this.entries].reverse().find((e) => e.kind === 'narration')?.text ?? '';
+        const earlier = this.canon.inPlay([heardText, last]).filter((r) => !newCanon.includes(r));
+        if (earlier.length) this.note('canon.known', { terms: earlier.map((r) => r.term) });
+        canonText = [
+          canonNote(this.canon.inPlay([heardText, last]), this.playerName),
+          this.userCanon.length ? `[Settled by the player for this story — keep to it]\n${this.userCanon.map((x) => `- ${x}`).join('\n')}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+      }
     }
     if (!parts.length) return m.out(step.id, '');
     const turn = ++this.turn;
@@ -431,6 +480,7 @@ export class BaselineEngine implements Engine {
     if (this.opts.sizer) {
       const size = desk?.size ?? (await this.decideSize(step, m));
       logLines.push(`[${step.id}] size: ${size}`);
+      if (!desk) this.note('size', { size });
       sizeNote = `[Length of this reply: ${size} — ${this.opts.sizer[size]}.]`;
     }
     if (this.opts.memory && turn >= this.opts.memory.from) {
@@ -438,7 +488,10 @@ export class BaselineEngine implements Engine {
       seen = v.history;
       if (v.block) blocks.push(v.block);
     }
-    const request = blocks.length || sizeNote || seen !== this.history ? [...seen, { role: 'user' as const, content: [...blocks, parts.join('\n\n'), ...(sizeNote ? [sizeNote] : [])].join('\n\n') }] : pending;
+    const request =
+      blocks.length || sizeNote || canonText || seen !== this.history
+        ? [...seen, { role: 'user' as const, content: [...blocks, parts.join('\n\n'), ...(canonText ? [canonText] : []), ...(sizeNote ? [sizeNote] : [])].join('\n\n') }]
+        : pending;
     // History is committed only after a successful call: a failed turn leaves the chat unchanged.
     const r = await this.call('baseline', request, m, { step: step.id }, true);
     let content = r.content;
@@ -446,7 +499,10 @@ export class BaselineEngine implements Engine {
     this.lastPlan = undefined;
     if (this.opts.plan) {
       const { text, plan } = splitPlan(content);
-      if (plan) logLines.push(`[${step.id}] GM plan: ${plan}`);
+      if (plan) {
+        logLines.push(`[${step.id}] GM plan: ${plan}`);
+        this.note('plan', { text: plan });
+      }
       this.lastPlan = plan;
       content = text;
     }
@@ -454,7 +510,14 @@ export class BaselineEngine implements Engine {
       const visible = [...this.entries, ...(step.player ? [{ stepId: step.id, kind: 'player' as const, text: step.player }] : [])];
       content = await this.guarded(pending, content, visible, m, 'baseline', logLines, step.id);
     }
+    // The owner's footnote for unsure canon decisions: shown to the player, never kept in the GM's history.
+    const footnote = canonFootnote(newCanon);
+    if (footnote) {
+      logLines.push(`[${step.id}] canon footnote: ${footnote}`);
+      if (this.opts.canon?.footnote === 'show' || this.ctx.live) this.note('canon.footnote', { text: footnote });
+    }
     this.history = [...pending, { role: 'assistant', content }];
+    if (footnote && (this.opts.canon?.footnote === 'show' || this.ctx.live)) content = `${content}\n\n${footnote}`;
     if (this.scribe) {
       for (const n of this.scribe.notes.splice(0)) logLines.push(`[${step.id}] scribe ${n}`);
       this.scribe.update(step.player ?? '', content);
@@ -462,7 +525,14 @@ export class BaselineEngine implements Engine {
     this.log.push(...logLines, `[${step.id}] narrator: ${content}`);
     if (step.player) this.entries.push({ stepId: step.id, kind: 'player', text: step.player });
     this.entries.push({ stepId: step.id, kind: 'narration', text: content });
-    return m.out(step.id, content);
+    const out = m.out(step.id, content);
+    this.note('turn.end', { turn: step.id, calls: out.calls, promptTokens: out.usage.promptTokens, completionTokens: out.usage.completionTokens, costUsd: out.costUsd, latencyMs: Date.now() - t0 });
+    return out;
+  }
+
+  /** A note for the live log and the trace (docs/logging.md): what this part of the turn decided. */
+  private note(name: string, attrs: Record<string, unknown>): void {
+    this.ctx.tracer?.note(name, attrs);
   }
 
   /** Guard pass: check the draft; on problems, one rewrite with the editor's note (the rewrite is not checked again). */
@@ -563,13 +633,13 @@ export class BaselineEngine implements Engine {
 
   /** The size of this turn's reply (see BaselineOptions.sizer); "medium" when the call fails. */
   /** The turn desk: the reply size and the private parts of the player's turn in one call (prompts/gm/desk.md). */
-  private async runDesk(step: StepInput, m: Meter): Promise<Desk | undefined> {
+  private async runDesk(step: StepInput, input: string, m: Meter): Promise<Desk | undefined> {
     const role = this.ctx.config.role('desk');
     const last = [...this.entries].reverse().find((e) => e.kind === 'narration')?.text ?? '';
     const events = (step.script ?? []).map((e) => `- ${e.text}`).join('\n');
     const sizes = this.opts.sizer ?? OWNER_SIZES;
     const listeners = await (this.listeners ??= this.readListeners(m));
-    const prompt = this.ctx.prompts.render('gm.desk', { player: this.playerName, last, input: step.player || '(no words or actions this turn)', events, listeners, ...sizes }).text;
+    const prompt = this.ctx.prompts.render('gm.desk', { player: this.playerName, last, input: input || '(no words or actions this turn)', events, listeners, canon: !!this.opts.canon, ...sizes }).text;
     try {
       const r = await this.ctx.llm.chatJSON(role.spec, { sampleKey: this.ctx.variant, messages: [{ role: 'user', content: prompt }], params: role.params }, DeskZ, {
         role: 'desk',
@@ -596,7 +666,7 @@ export class BaselineEngine implements Engine {
     const prompt = this.ctx.prompts.render('gm.listeners', { player: this.playerName, card: listenersCard(this.card, this.playerName) }).text;
     try {
       const r = await this.ctx.llm.chatJSON(role.spec, { sampleKey: this.ctx.variant, messages: [{ role: 'user', content: prompt }], params: role.params }, ListenersZ, {
-        role: 'desk',
+        role: 'desk:listeners',
         tracer: this.ctx.tracer,
         variant: this.ctx.variant,
         fallbacks: role.fallbacks,
@@ -605,11 +675,67 @@ export class BaselineEngine implements Engine {
       m.add({ usage: r.usage, costUsd: r.result.costUsd }, r.calls);
       const text = listenersText(r.data);
       if (text) m.notes.push(`thought listeners: ${text.replace(/\n/g, ' ')}`);
+      this.note('canon.listeners', { text });
       return text;
     } catch (e) {
       if (e instanceof LLMError && e.kind === 'replay_miss') throw e;
       m.notes.push(`thought listeners failed: ${(e as Error).message.slice(0, 200)}`);
       return '';
+    }
+  }
+
+  /**
+   * M2: settles the things named aloud or shown this turn that are not in the ledger yet (one call, role "canon"),
+   * adds what was heard to the rows, and returns the new rows. Detection: the desk's things (said ones must appear in
+   * what was heard; thoughts never count) plus modern words from the lexicon in double-quoted speech.
+   */
+  private async settleCanon(desk: Desk | undefined, heard: string, id: string, m: Meter, logLines: string[]): Promise<CanonRow[]> {
+    const said = (t: string) => heard.toLowerCase().includes(t.toLowerCase());
+    this.lexicon ??= loadLexicon();
+    const fromLexicon: Thing[] = quoted(heard).flatMap((q) => termsIn(q, this.lexicon!).map((x) => ({ term: x.word, said: true })));
+    const candidates = [...(desk?.things ?? []).filter((t) => (t.said ? said(t.term) : !!t.shown)), ...fromLexicon];
+    this.canon.hear(heard);
+    const fresh = this.canon.fresh(candidates);
+    if (!fresh.length) return [];
+    const role = this.ctx.config.role('canon');
+    const things = fresh
+      .map((t) => {
+        const words = t.said ? spokenWith(heard, t.term) : [];
+        return `- "${t.term}"${words.length ? ` — heard: ${words.map((w) => `"${w}"`).join(' ')}` : ''}${t.shown ? ` — seen: ${t.shown}` : ''}`;
+      })
+      .join('\n');
+    const prompt = this.ctx.prompts.render('canon.decide', {
+      player: this.playerName,
+      setting: listenersCard(this.card, this.playerName),
+      settled: this.canon.settledText(),
+      user: this.userCanon.map((x) => `- ${x}`).join('\n'),
+      things,
+    }).text;
+    try {
+      const r = await this.ctx.llm.chatJSON(role.spec, { sampleKey: this.ctx.variant, messages: [{ role: 'user', content: prompt }], params: role.params }, DecisionZ, {
+        role: 'canon',
+        tracer: this.ctx.tracer,
+        variant: this.ctx.variant,
+        fallbacks: role.fallbacks,
+        schemaName: 'canon',
+      });
+      m.add({ usage: r.usage, costUsd: r.result.costUsd }, r.calls);
+      const rows: CanonRow[] = [];
+      for (const d of r.data.things) {
+        const t = fresh.find((x) => x.term.toLowerCase() === d.term.toLowerCase()) ?? fresh.find((x) => d.term.toLowerCase().includes(x.term.toLowerCase()));
+        if (!t) continue;
+        const status = d.status === 'open' ? (d.default ?? 'absent') : d.status;
+        const row: CanonRow = { term: t.term, status, fact: d.fact, reading: d.reading ?? undefined, keepOut: d.keep_out ?? [], heard: t.said ? spokenWith(heard, t.term).slice(-3) : [], shown: t.shown ?? undefined, source: 'auto', confidence: d.confidence ?? (d.status === 'open' ? 'low' : 'high'), at: id };
+        this.canon.set(row);
+        rows.push(row);
+        logLines.push(`[${id}] canon: ${row.term} → ${row.status} (${row.confidence}) — ${row.fact}${row.reading ? ` | reading: ${row.reading}` : ''}${row.keepOut.length ? ` | keep out: ${row.keepOut.join(', ')}` : ''}`);
+        this.note('canon.decision', { term: row.term, status: row.status, confidence: row.confidence, fact: row.fact, reading: row.reading, keepOut: row.keepOut });
+      }
+      return rows;
+    } catch (e) {
+      if (e instanceof LLMError && e.kind === 'replay_miss') throw e;
+      m.notes.push(`canon decision failed: ${(e as Error).message.slice(0, 200)}`);
+      return [];
     }
   }
 
@@ -639,7 +765,7 @@ export class BaselineEngine implements Engine {
    * Rebuilds the chat from a saved path (session store: opening, then player and GM messages), so a fresh
    * engine continues any branch. Engines with their own running state (state scribe, long-game memory) cannot.
    */
-  restore(path: { role: 'opening' | 'player' | 'gm'; text: string; sent?: string; turn?: string }[]): void {
+  restore(path: { role: 'opening' | 'player' | 'gm'; text: string; sent?: string; turn?: string; meta?: Record<string, unknown> }[]): void {
     // A chronicler's record or a state scribe is running state; a plain window (with or without recall) is rebuilt from the path.
     if (this.opts.state || this.opts.memory?.summary) throw new Error(`${this.mode}: cannot restore a session (it keeps running state)`);
     this.recentFrom = 0;
@@ -649,18 +775,37 @@ export class BaselineEngine implements Engine {
     this.entries.length = 0;
     this.log.length = 0;
     this.turn = 0;
+    // First-contact canon of this branch (M2): decisions and the player's points stored on its player nodes, in order.
+    this.canon.rows = [];
+    this.userCanon.length = 0;
     for (const n of path) {
       if (n.role === 'player') {
+        const c = n.meta?.canon as { rows?: CanonRow[]; user?: string[]; drop?: string[] } | undefined;
+        if (c) {
+          for (const r of c.rows ?? []) this.canon.set({ ...r });
+          this.userCanon.push(...(c.user ?? []));
+          for (const t of c.drop ?? []) this.canon.drop(t);
+        }
+        this.canon.hear(n.sent ?? n.text);
         this.turn++;
         this.history.push({ role: 'user', content: n.sent ?? n.text });
         this.entries.push({ stepId: n.turn ?? `t${this.turn}`, kind: 'player', text: n.text });
         this.log.push(`[${n.turn ?? `t${this.turn}`}] ${this.playerName}: ${n.text}`);
       } else {
-        this.history.push({ role: 'assistant', content: n.text });
+        this.history.push({ role: 'assistant', content: stripFootnote(n.text) });
         this.entries.push({ stepId: n.role === 'opening' ? 'start' : (n.turn ?? `t${this.turn}`), kind: 'narration', text: n.text });
         this.log.push(`[${n.role === 'opening' ? 'start' : (n.turn ?? `t${this.turn}`)}] narrator: ${n.text}`);
       }
     }
+  }
+
+  /**
+   * Canon already settled for the turn about to be replayed (a swipe): its rows go into the ledger first, so the
+   * turn is not decided again. The player's own ((canon: …)) points are read again from the turn itself.
+   */
+  presetCanon(c: { rows?: CanonRow[]; drop?: string[] } | undefined): void {
+    for (const r of c?.rows ?? []) this.canon.set({ ...r });
+    for (const t of c?.drop ?? []) this.canon.drop(t);
   }
 
   /** Long-game memory: what the GM reads of the chat this turn (see BaselineOptions.memory). */
@@ -826,6 +971,8 @@ const GM_V2 = { card: 'gm' as const, plan: true, main: 'baseline.main-gm', style
 registerEngine('gm-v2-quotes', 'gm-v2; single-quoted thoughts next to double-quoted speech are cut from what the GM reads (program only)', (s, ctx) => new BaselineEngine(s, ctx, { ...GM_V2, heard: 'quotes', name: 'gm-v2-quotes' }));
 registerEngine('gm-v2-heard', 'gm-v2; the turn desk labels the private parts of the player\'s turn and the program cuts them from what the GM reads', (s, ctx) => new BaselineEngine(s, ctx, { ...GM_V2, heard: 'remove', name: 'gm-v2-heard' }));
 registerEngine('gm-v2-fence', 'gm-v2; the private parts of the player\'s turn are moved into a block marked as perceived by nobody', (s, ctx) => new BaselineEngine(s, ctx, { ...GM_V2, heard: 'fence', name: 'gm-v2-fence' }));
+registerEngine('gm-v2-canon', 'gm-v2 with first-contact canon (M2): things the player names aloud or shows are settled once per branch and the GM gets a note while they are in play', (s, ctx) => new BaselineEngine(s, ctx, { ...GM_V2, canon: { footnote: 'log' }, name: 'gm-v2-canon' }));
+registerEngine('gm-v2-hc', 'gm-v2-heard plus first-contact canon (M1 + M2)', (s, ctx) => new BaselineEngine(s, ctx, { ...GM_V2, heard: 'remove', canon: { footnote: 'log' }, name: 'gm-v2-hc' }));
 registerEngine('gm-v2', 'Current default GM: silent consideration of the plan points (no written plan), open promises, reply size decided per turn, style brief', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['plain'], sizer: OWNER_SIZES, writePlan: false, name: 'gm-v2' }));
 // Agent GM (the owner's idea, docs/research/agent-gm.md): gm-v2 plus characters as tools the GM consults.
 registerEngine('gm-agent-force', 'gm-agent, but every turn starts with ask_character: tests whether leaks drop when the character is always consulted', (s, ctx) => new BaselineEngine(s, ctx, { card: 'gm', plan: true, main: 'baseline.main-gm', style: ['plain'], sizer: OWNER_SIZES, writePlan: false, agent: { maxRounds: 3, force: true }, name: 'gm-agent-force' }));

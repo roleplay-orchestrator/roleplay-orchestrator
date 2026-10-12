@@ -37,6 +37,48 @@ describe('game runtime', () => {
     fake = undefined;
   });
 
+  it('keeps first-contact canon on the branch: a swipe reuses it, an edit decides again, /canon set reaches the GM next turn', async () => {
+    let decisions = 0;
+    fake = new FakeLLM((req) => {
+      const last = req.body.messages.at(-1).content as string;
+      if (/You prepare one turn of an interactive roleplay/.test(last)) {
+        const things = /train/.test(last.split("'s turn now:")[1] ?? '') ? [{ term: 'train', said: true }] : [];
+        return { kind: 'json', content: JSON.stringify({ size: 'short', spoke: true, private: [], unseen: [], things }) };
+      }
+      if (/You keep the canon of one interactive roleplay story/.test(last)) {
+        decisions++;
+        return { kind: 'json', content: JSON.stringify({ things: [{ term: 'train', status: 'absent', fact: `Nobody here has met a train (decision ${decisions}).`, reading: 'a gown', keep_out: [], confidence: 'high' }] }) };
+      }
+      if (/Does anyone in this story perceive/.test(last)) return { kind: 'json', content: '{"listeners":[]}' };
+      return req.body.stream ? { kind: 'sse', chunks: [{ content: 'Aniel listened.' }] } : { kind: 'json', content: 'x' };
+    });
+    const url = await fake.start();
+    const config = Config.load({ noFiles: true, env: {}, overrides: { providers: { claw: { baseUrl: url } } } });
+    const store = new SessionStore(':memory:');
+    const game = new Game({ store, scenario: f2, ctx: { llm: new LLMClient(config.providers()), config, prompts, variant: 'play' }, mode: 'gm-v2-hc' });
+    const gmRequests = () => fake!.requests.filter((r) => r.body.stream).map((r) => (r.body.messages as { content: string }[]).at(-1)!.content);
+    await game.open();
+    await game.say('"I came on the last train."');
+    expect(decisions).toBe(1);
+    expect(game.canon().rows.map((r) => r.fact)).toEqual(['Nobody here has met a train (decision 1).']);
+    await game.swipe();
+    expect(decisions).toBe(1);
+    expect(gmRequests().at(-1)).toContain('(decision 1)');
+    await game.say('"Is the train far?"');
+    expect(decisions).toBe(1);
+    expect(gmRequests().at(-1)).toContain('"train": Nobody here has met a train (decision 1).');
+    game.canonSet('trains run only in the capital');
+    await game.say('"Thank you."');
+    expect(gmRequests().at(-1)).toContain('[Settled by the player for this story — keep to it]\n- trains run only in the capital');
+    expect(game.canon().user).toEqual(['trains run only in the capital']);
+    await game.undo();
+    await game.undo();
+    await game.edit('"I came by the evening train."');
+    expect(decisions).toBe(2);
+    expect(game.canon().rows[0]!.fact).toContain('(decision 2)');
+    store.close();
+  });
+
   it('plays turns, swipes, edits and undoes on the tree, restoring the chat for each call', async () => {
     let n = 0;
     fake = new FakeLLM((req) => (req.body.stream ? { kind: 'sse', chunks: [{ content: `<plan>p${n + 1}</plan>Answer ${++n}.` }] } : { kind: 'json', content: 'x' }));

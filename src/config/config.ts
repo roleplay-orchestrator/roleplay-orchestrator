@@ -254,6 +254,8 @@ export class Config {
 
   static load(opts: LoadOptions = {}): Config {
     const dir = opts.dir ?? process.cwd();
+    // Keys live in .env next to ro.config.yaml (never committed); variables already in the environment win.
+    if (!opts.noFiles && !opts.env && existsSync(join(dir, '.env'))) process.loadEnvFile(join(dir, '.env'));
     const env = opts.env ?? process.env;
     const sources: string[] = [];
     checkNoInlineSecrets(DEFAULT_CONFIG, 'defaults');

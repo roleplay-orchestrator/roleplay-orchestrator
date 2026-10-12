@@ -77,6 +77,8 @@ export const WorldZ = z
     knowledge: z.array(KnowledgeZ).default([]),
     /** A real character card (CCv3/CCv2 JSON, path from the repository root) the game master plays instead of the card built from this world; the world then only names the player and the cast for the bench (src/cards/import.ts). */
     card: Text.optional(),
+    /** Which greeting of the card opens the session: 0 (default) is the first message, n is alternate greeting n. */
+    greeting: z.number().int().min(0).optional(),
   })
   .strict();
 

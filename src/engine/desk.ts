@@ -10,12 +10,18 @@ import { z } from 'zod';
 import { substituteMacros } from '../cards/assemble.ts';
 import type { RPCard } from '../cards/types.ts';
 
+/** With canon on (M2): a thing the player named aloud or showed that the people of the story may not know. */
+export const ThingZ = z.object({ term: z.string(), said: z.boolean().nullish(), shown: z.string().nullish() });
+export type Thing = z.infer<typeof ThingZ>;
+
 export const DeskZ = z.object({
   size: z.enum(['short', 'medium', 'long']),
   why: z.string().nullish(),
   spoke: z.boolean().nullish(),
   private: z.array(z.string()).nullish(),
   unseen: z.array(z.string()).nullish(),
+  /** With canon on (M2): things named aloud or shown that the people of the story may not know. */
+  things: z.array(ThingZ).nullish(),
 });
 export type Desk = z.infer<typeof DeskZ>;
 

@@ -108,6 +108,7 @@ roles:
   sizer: { params: { temperature: 0, max_tokens: 200 }, refusal: ignore }
   # The turn desk (docs/research/ignorance.md, M1): reply size plus the private parts of the player's turn; same engine model unless set.
   desk: { params: { temperature: 0, max_tokens: 1200 }, refusal: ignore }
+  canon: { params: { temperature: 0, max_tokens: 1500 }, refusal: ignore }
   # Characters consulted by the agent GM (gm-agent); same engine model unless set.
   character: { params: { temperature: 0.8, max_tokens: 600 }, refusal: ignore }
   # Chronicler of the long-game memory modes (baseline-plan-sum, -recap); same engine model unless set.

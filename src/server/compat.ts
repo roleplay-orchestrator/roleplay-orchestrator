@@ -8,16 +8,23 @@
  *   GET  /v1/models              (model aliases of ro.config.yaml)
  *
  * The server is stateless: the frontend sends the whole chat every time. Plans are kept only in the log.
+ * First-contact canon (M2, --canon): things the player names aloud are settled once and stored by the chat up to that
+ * message (a regenerated answer reuses the decision, an edited message decides again, another chat has its own);
+ * the player overrides with ((canon: …)) in a message, and unsure decisions come with a short footnote.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import { z } from 'zod';
 import type { Config } from '../config/config.ts';
 import { LLMError, type ChatMessage, type ModelSpec, type SamplingParams } from '../llm/types.ts';
-import type { LLMClient } from '../llm/client.ts';
+import { LLMClient } from '../llm/client.ts';
 import type { PromptLibrary } from '../prompts/library.ts';
-import { splitPlan } from '../engine/baseline.ts';
+import type { Span, Tracer } from '../trace/trace.ts';
+import { OWNER_SIZES, splitPlan } from '../engine/baseline.ts';
+import { DeskZ } from '../engine/desk.ts';
+import { CanonLedger, DecisionZ, canonFootnote, canonNote, parseOverrides, spokenWith, stripFootnote, type CanonRow } from '../engine/canon.ts';
 
 export interface CompatOptions {
   config: Config;
@@ -33,7 +40,11 @@ export interface CompatOptions {
   position?: 'end' | 'system';
   /** Tokens added to the frontend's max_tokens for the plan. */
   planTokens?: number;
-  /** If set, requests must carry "Authorization: Bearer <key>". */
+  /**
+   * If set, requests must carry "Authorization: Bearer <key>". If not, and the model's provider has no key of its own
+   * (no OPENROUTER_API_KEY on this machine), the key the frontend sends is used for that provider: enter your
+   * OpenRouter key as the API key in the client.
+   */
   key?: string;
   /** JSONL log of turns with their plans (stays local: data/ is not committed). */
   logFile?: string;
@@ -41,6 +52,14 @@ export interface CompatOptions {
   sizer?: { short: string; medium: string; long: string };
   /** Model for the size decision (default: the answering model). */
   sizerModel?: string;
+  /** First-contact canon (M2): 'auto' settles and notes; 'footnote' also shows unsure decisions to the player (the owner's choice). */
+  canon?: 'off' | 'auto' | 'footnote';
+  /** Model for the desk and canon calls (default: the answering model). */
+  canonModel?: string;
+  /** Canon decisions by chat prefix (JSONL; stays local under data/). */
+  canonFile?: string;
+  /** Trace of every answer: model calls and notes (the live log listens to it; docs/logging.md). */
+  tracer?: Tracer;
 }
 
 const SizeZ = z.object({ size: z.enum(['short', 'medium', 'long']), why: z.string().nullish() });
@@ -147,7 +166,8 @@ export class CompatServer {
       .map((m) => {
         const role = m.role === 'developer' ? 'system' : (m.role as ChatMessage['role']);
         const content = textOf(m);
-        return { role, content: role === 'assistant' ? splitPlan(content).text : content };
+        // The player's ((canon: …)) points and the canon footnotes are for the frontend, not the story.
+        return { role, content: role === 'assistant' ? stripFootnote(splitPlan(content).text) : role === 'user' ? parseOverrides(content).text : content };
       });
     if (this.o.position === 'system') {
       const i = msgs.findIndex((m) => m.role === 'system');
@@ -158,15 +178,18 @@ export class CompatServer {
     return [...msgs, { role: 'system', content: this.instructions }];
   }
 
+  /**
+   * The model the request names: an alias of ro.config.yaml, provider:model or a vendor/model id. An unknown name is
+   * refused (the owner's rule: never play on a model the player did not choose); no name at all means the default.
+   */
   modelFor(req: CompatRequest): ModelSpec {
-    if (req.model) {
-      try {
-        return this.o.config.model(req.model);
-      } catch {
-        // Unknown names (a frontend's placeholder like "gpt-4") fall back to the default model.
-      }
+    if (!req.model) return this.o.config.model(this.o.defaultModel);
+    try {
+      return this.o.config.model(req.model);
+    } catch {
+      const aliases = Object.keys(this.o.config.data.models);
+      throw new UnknownModelError(`Unknown model "${req.model}". Use an alias from ro.config.yaml (${aliases.join(', ')}), provider:model, or a full id such as z-ai/glm-5.3-flash.`);
     }
-    return this.o.config.model(this.o.defaultModel);
   }
 
   paramsFor(req: CompatRequest): SamplingParams {
@@ -215,9 +238,35 @@ export class CompatServer {
     const parsed = RequestZ.safeParse(raw);
     if (!parsed.success) return json(res, 400, { error: { message: parsed.error.message, type: 'invalid_request_error' } });
     const r = parsed.data;
-    const spec = this.modelFor(r);
+    let spec: ModelSpec;
+    try {
+      spec = this.modelFor(r);
+    } catch (e) {
+      if (e instanceof UnknownModelError) return json(res, 404, { error: { message: e.message, type: 'invalid_request_error', code: 'model_not_found' } });
+      throw e;
+    }
+    const tracer = this.o.tracer;
+    if (!tracer) return this.answer(req, res, r, spec);
+    return tracer.run('turn', 'compat', { model: spec.model }, (span) => this.answer(req, res, r, spec, span));
+  }
+
+  /** One answer (the turn of the live log): canon and size, the GM call, the plan removed, notes for the log. */
+  private async answer(req: IncomingMessage, res: ServerResponse, r: CompatRequest, spec: ModelSpec, turn?: Span): Promise<void> {
+    const t0 = Date.now();
+    const tracer = this.o.tracer;
+    const label = `#${r.messages.filter((m) => m.role === 'user').length}`;
+    tracer?.note('turn', { turn: label, chat: chatLabel(r), model: spec.model, input: textOf(r.messages.at(-1)!) });
     const messages = this.messagesFor(r);
-    const size = await this.sizeNote(r, spec);
+    const llm = this.clientFor(req, spec);
+    const canon = this.o.canon && this.o.canon !== 'off' ? await this.canonFor(r, spec, llm) : undefined;
+    const size = canon?.size && this.o.sizer ? { size: canon.size, note: `[Length of this reply: ${canon.size} — ${this.o.sizer[canon.size]}.]` } : await this.sizeNote(r, spec, llm);
+    if (canon?.note) {
+      const i = messages.map((m) => m.role).lastIndexOf('user');
+      if (i >= 0) messages[i] = { role: 'user', content: `${messages[i]!.content}\n\n${canon.note}` };
+    }
+    const footnote = this.o.canon === 'footnote' ? (canon?.footnote ?? '') : '';
+    if (footnote) tracer?.note('canon.footnote', { text: footnote });
+    if (size && !canon?.size) tracer?.note('size', { size: size.size });
     if (size) {
       // After the player's input, as the engine does: the closer to the answer, the better it is followed.
       const i = messages.map((m) => m.role).lastIndexOf('user');
@@ -229,13 +278,17 @@ export class CompatServer {
     const created = Math.floor(Date.now() / 1000);
     const model = r.model ?? spec.model;
     const call = { messages, params, noCache: true };
-    const opts = { role: 'compat', fallbacks: role.fallbacks, refusal: role.refusal, maxAttempts: role.maxAttempts };
+    const opts = { role: 'compat', fallbacks: role.fallbacks, refusal: role.refusal, maxAttempts: role.maxAttempts, tracer };
 
     if (!r.stream) {
       try {
-        const out = await this.o.llm.chat(spec, call, opts);
-        const { text, plan } = splitPlan(out.content);
-        this.log({ model: out.model, size: size?.size, plan, text, usage: out.usage, costUsd: out.costUsd });
+        const out = await llm.chat(spec, call, opts);
+        const split = splitPlan(out.content);
+        const plan = split.plan;
+        const text = footnote ? `${split.text}\n\n${footnote}` : split.text;
+        this.log({ model: out.model, size: size?.size, plan, text, canon: canon?.log, usage: out.usage, costUsd: out.costUsd });
+        if (plan) tracer?.note('plan', { text: plan });
+        this.turnEnd(turn, t0, label);
         return json(res, 200, {
           id,
           object: 'chat.completion',
@@ -245,7 +298,9 @@ export class CompatServer {
           usage: { prompt_tokens: out.usage.promptTokens, completion_tokens: out.usage.completionTokens, total_tokens: out.usage.promptTokens + out.usage.completionTokens },
         });
       } catch (e) {
-        return json(res, e instanceof LLMError && e.kind === 'refusal' ? 422 : 502, { error: { message: (e as Error).message, type: 'upstream_error' } });
+        const u = upstreamError(e);
+        this.turnEnd(turn, t0, label, u.message);
+        return json(res, u.status, { error: { message: u.message, type: u.type } });
       }
     }
 
@@ -256,7 +311,7 @@ export class CompatServer {
     const strip = new PlanStripper();
     let shown = '';
     try {
-      const out = await this.o.llm.chat(spec, call, {
+      const out = await llm.chat(spec, call, {
         ...opts,
         stream: true,
         onDelta: (d) => {
@@ -272,29 +327,158 @@ export class CompatServer {
           }
         },
       });
-      const tail = strip.end();
+      const tail = strip.end() + (footnote ? `\n\n${footnote}` : '');
       if (tail) {
         shown += tail;
         send({ content: tail });
       }
       send({}, out.finishReason ?? 'stop');
-      this.log({ model: out.model, size: size?.size, plan: strip.plan, text: shown, usage: out.usage, costUsd: out.costUsd });
+      this.log({ model: out.model, size: size?.size, plan: strip.plan, text: shown, canon: canon?.log, usage: out.usage, costUsd: out.costUsd });
+      if (strip.plan) tracer?.note('plan', { text: strip.plan });
+      this.turnEnd(turn, t0, label);
     } catch (e) {
-      res.write(`data: ${JSON.stringify({ error: { message: (e as Error).message, type: 'upstream_error' } })}\n\n`);
+      const u = upstreamError(e);
+      this.turnEnd(turn, t0, label, u.message);
+      res.write(`data: ${JSON.stringify({ error: { message: u.message, type: u.type } })}\n\n`);
     }
     res.write('data: [DONE]\n\n');
     res.end();
   }
 
+  /** The turn's closing note: all model calls of this answer (they are children of the turn span), price and time. */
+  private turnEnd(turn: Span | undefined, t0: number, label: string, error?: string): void {
+    const tracer = this.o.tracer;
+    if (!tracer || !turn) return;
+    const calls = tracer.spans.filter((x) => x.kind === 'llm' && x.parentId === turn.id && x.endedAt);
+    const sum = (f: (u: { promptTokens: number; completionTokens: number }) => number) => calls.reduce((n, x) => n + (x.attrs.usage ? f(x.attrs.usage as { promptTokens: number; completionTokens: number }) : 0), 0);
+    tracer.note('turn.end', { turn: label, calls: calls.length, promptTokens: sum((u) => u.promptTokens), completionTokens: sum((u) => u.completionTokens), costUsd: calls.reduce((n, x) => n + Number(x.attrs.costUsd ?? 0), 0), latencyMs: Date.now() - t0, ...(error ? { error: error.slice(0, 160) } : {}) });
+  }
+
+  private readonly keyed = new Map<string, LLMClient>();
+
+  /**
+   * The client for this request: with no shared --key, a provider that has no key of its own gets the key the
+   * frontend sent (kept in memory only, never logged).
+   */
+  private clientFor(req: IncomingMessage, spec: ModelSpec): LLMClient {
+    const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '')?.[1]?.trim();
+    if (this.o.key || !bearer || this.o.llm.provider(spec.provider).apiKey) return this.o.llm;
+    const id = createHash('sha256').update(bearer).digest('hex');
+    let c = this.keyed.get(id);
+    if (!c) {
+      c = new LLMClient(this.o.config.providers().map((p) => (p.apiKey ? p : { ...p, apiKey: bearer })), undefined, this.o.config.prices());
+      this.keyed.set(id, c);
+    }
+    return c;
+  }
+
+  private canonStore?: Map<string, CanonRow[]>;
+
+  /** Canon decisions stored by chat prefix (loaded once). */
+  private stored(): Map<string, CanonRow[]> {
+    if (this.canonStore) return this.canonStore;
+    this.canonStore = new Map();
+    const f = this.o.canonFile ?? 'data/compat/canon.jsonl';
+    if (existsSync(f))
+      for (const line of readFileSync(f, 'utf8').split('\n').filter(Boolean)) {
+        const x = JSON.parse(line) as { key: string; rows: CanonRow[] };
+        this.canonStore.set(x.key, x.rows);
+      }
+    return this.canonStore;
+  }
+
+  /**
+   * First-contact canon for this request: the ledger rebuilt from decisions stored for each earlier player message
+   * (by the chat up to it, without system messages, which frontends rebuild every turn), a new decision for the last
+   * message (desk "things" plus the decider, stored), the note to the GM, and a footnote for unsure new decisions.
+   * The desk also gives the reply size, so no separate size call is needed.
+   */
+  private async canonFor(req: CompatRequest, spec: ModelSpec, llm: LLMClient): Promise<{ note: string; footnote: string; size?: 'short' | 'medium' | 'long'; log: string[] } | undefined> {
+    const chat = req.messages.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => ({ role: m.role, text: m.role === 'assistant' ? stripFootnote(splitPlan(textOf(m)).text) : textOf(m) }));
+    const setting = req.messages.filter((m) => m.role === 'system' || m.role === 'developer').map(textOf).join('\n\n').slice(0, 12000);
+    const keyOf = (n: number) => createHash('sha1').update(JSON.stringify(chat.slice(0, n + 1))).digest('hex');
+    const store = this.stored();
+    const ledger = new CanonLedger();
+    const user: string[] = [];
+    const log: string[] = [];
+    const last = chat.at(-1);
+    const lastIsUser = last?.role === 'user';
+    chat.forEach((m, i) => {
+      if (m.role !== 'user') return;
+      user.push(...parseOverrides(m.text).overrides);
+      if (i === chat.length - 1 && lastIsUser) return;
+      for (const r of store.get(keyOf(i)) ?? []) ledger.set({ ...r });
+      ledger.hear(parseOverrides(m.text).text);
+    });
+    let fresh: CanonRow[] = [];
+    let size: 'short' | 'medium' | 'long' | undefined;
+    if (lastIsUser) {
+      const input = parseOverrides(last.text).text;
+      const before = [...chat.slice(0, -1)].reverse().find((m) => m.role === 'assistant')?.text ?? '(the story begins)';
+      const model = this.o.canonModel ? this.o.config.model(this.o.canonModel) : spec;
+      const cached = store.get(keyOf(chat.length - 1));
+      // The desk runs every turn when the size is managed; otherwise only when there is no stored decision.
+      if (!cached || this.o.sizer) {
+        const p = this.o.prompts.render('gm.desk', { player: "the user's character", last: before, input, events: '', listeners: '', canon: true, ...(this.o.sizer ?? OWNER_SIZES) }).text;
+        try {
+          const d = (await llm.chatJSON(model, { messages: [{ role: 'user', content: p }], params: { temperature: 0, max_tokens: 1200 } }, DeskZ, { role: 'desk', schemaName: 'desk', tracer: this.o.tracer })).data;
+          this.o.tracer?.note('desk', { size: d.size, why: d.why, spoke: d.spoke, cut: [], things: d.things ?? [] });
+          size = d.size;
+          if (!cached) {
+            const said = (t: string) => input.toLowerCase().includes(t.toLowerCase());
+            const things = ledger.fresh((d.things ?? []).filter((t) => (t.said ? said(t.term) : !!t.shown)));
+            if (things.length) {
+              const list = things.map((t) => {
+                const words = t.said ? spokenWith(input, t.term) : [];
+                return `- "${t.term}"${words.length ? ` — heard: ${words.map((w) => `"${w}"`).join(' ')}` : ''}${t.shown ? ` — seen: ${t.shown}` : ''}`;
+              });
+              const dp = this.o.prompts.render('canon.decide', { player: "the user's character", setting, settled: ledger.settledText(), user: user.map((x) => `- ${x}`).join('\n'), things: list.join('\n') }).text;
+              const r = await llm.chatJSON(model, { messages: [{ role: 'user', content: dp }], params: { temperature: 0, max_tokens: 1500 } }, DecisionZ, { role: 'canon', schemaName: 'canon', tracer: this.o.tracer });
+              for (const x of r.data.things) {
+                const t = things.find((y) => y.term.toLowerCase() === x.term.toLowerCase()) ?? things.find((y) => x.term.toLowerCase().includes(y.term.toLowerCase()));
+                if (!t) continue;
+                fresh.push({ term: t.term, status: x.status === 'open' ? (x.default ?? 'absent') : x.status, fact: x.fact, reading: x.reading ?? undefined, keepOut: x.keep_out ?? [], heard: t.said ? spokenWith(input, t.term).slice(-3) : [], shown: t.shown ?? undefined, source: 'auto', confidence: x.confidence ?? (x.status === 'open' ? 'low' : 'high'), at: `m${chat.length}` });
+              }
+            }
+            store.set(keyOf(chat.length - 1), fresh);
+            const f = this.o.canonFile ?? 'data/compat/canon.jsonl';
+            mkdirSync(dirname(f), { recursive: true });
+            appendFileSync(f, JSON.stringify({ key: keyOf(chat.length - 1), rows: fresh }) + '\n');
+          }
+        } catch (e) {
+          log.push(`canon failed: ${(e as Error).message.slice(0, 200)}`);
+        }
+      }
+      for (const r of cached ?? fresh) ledger.set({ ...r });
+      ledger.hear(input);
+    }
+    for (const r of fresh) {
+      log.push(`${r.term} → ${r.status} (${r.confidence}) — ${r.fact}`);
+      this.o.tracer?.note('canon.decision', { term: r.term, status: r.status, confidence: r.confidence, fact: r.fact, reading: r.reading, keepOut: r.keepOut });
+    }
+    if (lastIsUser) for (const x of parseOverrides(last.text).overrides) this.o.tracer?.note('canon.player', { text: x });
+    const lastText = lastIsUser ? parseOverrides(last.text).text : '';
+    const before = [...chat].reverse().find((m) => m.role === 'assistant')?.text ?? '';
+    const earlier = ledger.inPlay([lastText, before]).filter((x) => !fresh.includes(x));
+    if (earlier.length) this.o.tracer?.note('canon.known', { terms: earlier.map((x) => x.term) });
+    const note = [
+      canonNote(ledger.inPlay([lastText, before]), "the user's character"),
+      user.length ? `[Settled by the player for this story — keep to it]\n${user.map((x) => `- ${x}`).join('\n')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    return { note, footnote: canonFootnote(fresh), size, log };
+  }
+
   /** The size decision for this answer, when the last message is the player's (not on "continue"). */
-  private async sizeNote(req: CompatRequest, spec: ModelSpec): Promise<{ size: string; note: string } | undefined> {
+  private async sizeNote(req: CompatRequest, spec: ModelSpec, llm: LLMClient): Promise<{ size: string; note: string } | undefined> {
     const sizes = this.o.sizer;
     const last = req.messages.at(-1);
     if (!sizes || !last || last.role !== 'user') return undefined;
     const before = [...req.messages.slice(0, -1)].reverse().find((m) => m.role === 'assistant');
     const prompt = this.o.prompts.render('gm.size', { player: "the user's character", last: before ? splitPlan(textOf(before)).text : '(the story begins)', input: textOf(last), events: '', ...sizes }).text;
     try {
-      const r = await this.o.llm.chatJSON(this.o.sizerModel ? this.o.config.model(this.o.sizerModel) : spec, { messages: [{ role: 'user', content: prompt }], params: { temperature: 0, max_tokens: 200 } }, SizeZ, { role: 'sizer', schemaName: 'size' });
+      const r = await llm.chatJSON(this.o.sizerModel ? this.o.config.model(this.o.sizerModel) : spec, { messages: [{ role: 'user', content: prompt }], params: { temperature: 0, max_tokens: 200 } }, SizeZ, { role: 'sizer', schemaName: 'size', tracer: this.o.tracer });
       return { size: r.data.size, note: `[Length of this reply: ${r.data.size} — ${sizes[r.data.size]}.]` };
     } catch {
       return undefined;
@@ -306,6 +490,32 @@ export class CompatServer {
     mkdirSync(dirname(this.o.logFile), { recursive: true });
     appendFileSync(this.o.logFile, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
   }
+}
+
+/** A short name for the chat in the log: a hash of its opening and the opening's first words (frontends send no chat id). */
+export function chatLabel(req: CompatRequest): string {
+  const opening = req.messages.find((m) => m.role === 'assistant');
+  const text = opening ? splitPlan(textOf(opening)).text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+  const system = req.messages.find((m) => m.role === 'system');
+  const hash = createHash('sha1').update(`${system ? textOf(system).slice(0, 400) : ''}|${text}`).digest('hex').slice(0, 6);
+  return `chat ${hash}${text ? ` "${text.slice(0, 40)}${text.length > 40 ? '…' : ''}"` : ''}`;
+}
+
+export class UnknownModelError extends Error {}
+
+/** What the frontend sees when the model call fails; a missing or wrong provider key says how to fix it. */
+export function upstreamError(e: unknown): { status: number; message: string; type: string } {
+  const err = e as Error;
+  if (e instanceof LLMError && (e.status === 401 || e.status === 403))
+    return {
+      status: 401,
+      type: 'authentication_error',
+      message: `The model provider refused the key (${err.message.slice(0, 120)}). Put OPENROUTER_API_KEY=... in .env next to ro.config.yaml and restart the server, or enter your OpenRouter key as the API key in the client (used when the server has no key and no --key).`,
+    };
+  // A full model id the provider does not know (a typo in vendor/model) is refused like an unknown alias.
+  if (e instanceof LLMError && (e.status === 404 || (e.status === 400 && /model/i.test(`${err.message} ${e.body ?? ''}`))))
+    return { status: 404, type: 'invalid_request_error', message: `The provider does not know this model (${err.message.slice(0, 160)}). Check the model id, or use an alias from ro.config.yaml.` };
+  return { status: e instanceof LLMError && e.kind === 'refusal' ? 422 : 502, type: 'upstream_error', message: err.message };
 }
 
 function cors(res: ServerResponse): ServerResponse {

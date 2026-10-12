@@ -80,6 +80,8 @@ export interface EngineContext {
   variant: string;
   /** Receives streamed visible text (dev UI). */
   onDelta?: (d: StreamDelta) => void;
+  /** A human is playing (terminal, compat): OOC footnotes such as unsure canon decisions are shown with the reply. */
+  live?: boolean;
 }
 
 export type EngineFactory = (scenario: Scenario, ctx: EngineContext) => Engine;

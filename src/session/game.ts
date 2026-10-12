@@ -7,6 +7,9 @@
 import { BaselineEngine } from '../engine/baseline.ts';
 import { engineFactory, type EngineContext, type StepOutput } from '../engine/types.ts';
 import type { Scenario } from '../bench/scenario.ts';
+import { CanonLedger, type CanonRow } from '../engine/canon.ts';
+
+type CanonMeta = { rows?: CanonRow[]; user?: string[]; drop?: string[] };
 import type { SessionNode, SessionStore } from './store.ts';
 
 export interface GameOptions {
@@ -83,6 +86,35 @@ export class Game {
     return this.o.store.get(id)!;
   }
 
+  /** First-contact canon on the current branch (M2): the settled things (latest decision per thing) and the player's own points. */
+  canon(): { rows: CanonRow[]; user: string[] } {
+    const ledger = new CanonLedger();
+    const user: string[] = [];
+    for (const n of this.current().filter((x) => x.role === 'player')) {
+      const c = n.meta?.canon as CanonMeta | undefined;
+      for (const r of c?.rows ?? []) ledger.set(r);
+      for (const t of c?.drop ?? []) ledger.drop(t);
+      user.push(...(c?.user ?? []));
+    }
+    return { rows: ledger.rows, user };
+  }
+
+  /** Adds the player's own canon point (as ((canon: …)) would) from the last turn of this branch on. */
+  canonSet(text: string): void {
+    this.editCanon((c) => ({ ...c, user: [...(c.user ?? []), text] }));
+  }
+
+  /** Forgets a settled thing from the last turn on; the next mention decides it again. */
+  canonDrop(term: string): void {
+    this.editCanon((c) => ({ ...c, drop: [...(c.drop ?? []), term] }));
+  }
+
+  private editCanon(f: (c: CanonMeta) => CanonMeta): void {
+    const p = [...this.current()].reverse().find((n) => n.role === 'player');
+    if (!p) throw new Error('no turn yet: play a turn first');
+    this.o.store.setNodeMeta(p.id, { canon: f((p.meta?.canon as CanonMeta | undefined) ?? {}) });
+  }
+
   /** The answers to the current input: [index of the current one, all of them]. */
   swipes(): { index: number; all: SessionNode[] } {
     const head = this.o.store.head();
@@ -100,6 +132,7 @@ export class Game {
   private async reply(input: SessionNode): Promise<SessionNode> {
     const e = this.engine();
     e.restore(this.o.store.path(input.parentId!));
+    e.presetCanon(input.meta?.canon as CanonMeta | undefined);
     const turn = input.turn ?? 't1';
     const script = this.o.scenario.steps.find((s) => s.id === turn)?.script;
     const out: StepOutput = await e.step({ id: turn, player: input.text, ...(script ? { script } : {}) });
@@ -117,6 +150,8 @@ export class Game {
     });
     // What the model received for the input (director notes included) is needed to rebuild the chat later.
     if (e.lastSent !== undefined && e.lastSent !== input.text && input.sent === undefined) this.o.store.setSent(input.id, e.lastSent);
+    // Canon settled on this turn belongs to the player's node: swiping the answer keeps it, editing the turn re-decides.
+    if (e.lastCanon && !input.meta?.canon) this.o.store.setNodeMeta(input.id, { canon: e.lastCanon });
     this.o.store.setHead(node.id);
     return node;
   }

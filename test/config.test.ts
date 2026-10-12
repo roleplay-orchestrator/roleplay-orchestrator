@@ -11,6 +11,20 @@ function tmp(files: Record<string, string>): string {
 }
 
 describe('config', () => {
+  it('reads .env next to the config; variables already in the environment win', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ro-env-'));
+    writeFileSync(join(dir, '.env'), 'RO_TEST_FROM_DOTENV=file\nRO_TEST_SET_TWICE=file\n');
+    process.env.RO_TEST_SET_TWICE = 'env';
+    try {
+      Config.load({ dir });
+      expect(process.env.RO_TEST_FROM_DOTENV).toBe('file');
+      expect(process.env.RO_TEST_SET_TWICE).toBe('env');
+    } finally {
+      delete process.env.RO_TEST_FROM_DOTENV;
+      delete process.env.RO_TEST_SET_TWICE;
+    }
+  });
+
   it('works with built-in defaults only', () => {
     const c = Config.load({ noFiles: true, env: {} });
     const p = c.providers().find((x) => x.id === 'claw')!;

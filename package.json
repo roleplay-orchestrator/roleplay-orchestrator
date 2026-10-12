@@ -16,7 +16,8 @@
     "bench": "tsx src/bench/cli.ts",
     "serve": "tsx src/server/cli.ts",
     "play": "tsx src/session/cli.ts",
-    "session": "tsx src/session/tool.ts"
+    "session": "tsx src/session/tool.ts",
+    "logs": "tsx src/trace/logs-cli.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",

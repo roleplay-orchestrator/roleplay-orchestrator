@@ -95,6 +95,13 @@ export class SessionStore {
     return node;
   }
 
+  /** Merges keys into a node's meta (canon decisions are kept on the player's node, so a GM swipe keeps them). */
+  setNodeMeta(id: string, meta: Record<string, unknown>): void {
+    const row = this.db.prepare('SELECT meta FROM nodes WHERE id = ?').get(id) as { meta: string | null } | undefined;
+    const merged = { ...(row?.meta ? (JSON.parse(row.meta) as Record<string, unknown>) : {}), ...meta };
+    this.db.prepare('UPDATE nodes SET meta = ? WHERE id = ?').run(JSON.stringify(merged), id);
+  }
+
   /** Records what the model received for a player input (set once, after the first answer). */
   setSent(id: string, sent: string): void {
     this.db.prepare('UPDATE nodes SET sent = ? WHERE id = ?').run(sent, id);

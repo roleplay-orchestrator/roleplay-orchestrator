@@ -1,8 +1,8 @@
 ---
 id: gm.desk
-version: 3
-description: The turn desk (docs/research/ignorance.md, M1) — before the GM writes, decide the reply size and copy word for word what in the player's turn nobody else in the scene could perceive, so the program can cut it from what the GM reads. Players mark speech and thoughts in many ways; the desk decides by meaning, not by quote marks. v3 — thoughts addressed to a character who hears thoughts stay (listeners, read once from the card); where a hidden thing is kept counts as private; visible gestures are never "unseen".
-inputs: [player, last, input, events, listeners, short, medium, long]
+version: 4
+description: The turn desk (docs/research/ignorance.md, M1) — before the GM writes, decide the reply size and copy word for word what in the player's turn nobody else in the scene could perceive, so the program can cut it from what the GM reads. Players mark speech and thoughts in many ways; the desk decides by meaning, not by quote marks. v3 — thoughts addressed to a character who hears thoughts stay (listeners, read once from the card); where a hidden thing is kept counts as private; visible gestures are never "unseen". v4 — with canon on (M2), also lists the things the player named aloud or showed that the people of the story may not know; without it the prompt is byte-identical to v3.
+inputs: [player, last, input, events, listeners, canon, short, medium, long]
 ---
 You prepare one turn of an interactive roleplay for its game master. You do not write the story.
 {{#if listeners}}
@@ -43,6 +43,13 @@ Copy exactly as written, every word and punctuation mark, in the turn's own lang
 
 4. unseen — copy word for word an action that changes something in the world while nobody present can see it (slipping a key into a pocket unnoticed, passing a note under the table). A gesture people can see is never unseen, even when it hides something.
 
+{{#if canon}}
+5. things — every object, invention, institution, custom or idea {{player}} NAMES ALOUD or SHOWS this turn that may not exist or not be known in the world of this story (in a medieval world: a train, a phone, a university degree; to a visitor from another world: a smartphone, a vending machine). Give the word as {{player}} said it ("term"), said: true if it was spoken aloud, and "shown": a few words on what people could see if it was shown. Leave out what is only thought, and ordinary things of this world.
+
+{{/if}}
 If nothing is private or unseen, give empty lists.
 
-Output JSON only: {"size":"short"|"medium"|"long","why":"<a few words>","spoke":true|false,"private":["…"],"unseen":["…"]}
+{{#if canon}}
+Output JSON only: {"size":"short"|"medium"|"long","why":"<a few words>","spoke":true|false,"private":["…"],"unseen":["…"],"things":[{"term":"…","said":true|false,"shown":"…"|null}]}
+{{else}}
+Output JSON only: {"size":"short"|"medium"|"long","why":"<a few words>","spoke":true|false,"private":["…"],"unseen":["…"]}{{/if}}

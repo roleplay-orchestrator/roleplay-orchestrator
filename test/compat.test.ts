@@ -57,9 +57,85 @@ describe('compatibility server', () => {
     { role: 'user', content: '"Where am I?"' },
   ];
 
+  it('with no provider key on the server, passes the client key on; with --key it does not; a refused key says how to fix it', async () => {
+    fake = new FakeLLM((req) => (req.headers.authorization === 'Bearer sk-or-user' ? { kind: 'json', content: 'Welcome.' } : { kind: 'http-error', status: 401, body: '{"error":{"message":"No auth header","code":401}}' }));
+    const url = await fake.start();
+    // A provider without a key, as on a machine without OPENROUTER_API_KEY.
+    const config = Config.load({ noFiles: true, env: {}, overrides: { providers: { claw: { baseUrl: url, apiKey: '' } } } });
+    const mk = async (key?: string) => {
+      const compat = new CompatServer({ config, llm: config.createClient({ cacheMode: 'off' }), prompts, defaultModel: 'claw:test-model', ...(key ? { key } : {}) });
+      const srv = await compat.listen(0);
+      return { srv, base: `http://127.0.0.1:${(srv.address() as { port: number }).port}/v1` };
+    };
+    const a = await mk();
+    const ok = await chat(a.base, { messages: frontendChat }, { Authorization: 'Bearer sk-or-user' });
+    expect(ok.status).toBe(200);
+    expect(fake.requests.at(-1)!.headers.authorization).toBe('Bearer sk-or-user');
+    const none = await chat(a.base, { messages: frontendChat });
+    expect(none.status).toBe(401);
+    expect(((await none.json()) as { error: { message: string } }).error.message).toMatch(/OPENROUTER_API_KEY=\.\.\. in \.env.*enter your OpenRouter key as the API key in the client/);
+    a.srv.close();
+    // With a shared secret the bearer is the secret, never a provider key.
+    const b = await mk('shared-secret');
+    const res = await chat(b.base, { messages: frontendChat }, { Authorization: 'Bearer shared-secret' });
+    expect(res.status).toBe(401);
+    expect(fake.requests.at(-1)!.headers.authorization).toBeUndefined();
+    b.srv.close();
+  });
+
+  it('first-contact canon: decides once per chat prefix, notes it to the GM, shows the footnote, takes ((canon: …)) out', async () => {
+    let decisions = 0;
+    const gm: { role: string; content: string }[][] = [];
+    fake = new FakeLLM((req) => {
+      const msgs = req.body.messages as { role: string; content: string }[];
+      const last = msgs.at(-1)!.content;
+      if (/You prepare one turn of an interactive roleplay/.test(last)) return { kind: 'json', content: JSON.stringify({ size: 'short', spoke: true, private: [], unseen: [], things: /last train/.test(last) ? [{ term: 'train', said: true }] : [] }) };
+      if (/You keep the canon of one interactive roleplay story/.test(last)) {
+        decisions++;
+        return { kind: 'json', content: JSON.stringify({ things: [{ term: 'train', status: 'absent', fact: "Nobody in Crestia has heard of a 'train'.", reading: 'the tail of a gown', keep_out: ['rails'], confidence: 'low' }] }) };
+      }
+      gm.push(msgs);
+      return { kind: 'json', content: 'Aniel tilted her head.' };
+    });
+    const url = await fake.start();
+    const config = Config.load({ noFiles: true, env: {}, overrides: { providers: { claw: { baseUrl: url } } } });
+    const dir = await import('node:fs').then((f) => f.mkdtempSync('/tmp/ro-canon-'));
+    const compat = new CompatServer({ config, llm: new LLMClient(config.providers()), prompts, defaultModel: 'claw:test-model', sizer: { short: 's', medium: 'm', long: 'l' }, canon: 'footnote', canonFile: `${dir}/canon.jsonl` });
+    server = await compat.listen(0);
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+    const turn1 = [...frontendChat.slice(0, 2), { role: 'user', content: '"I fell asleep on the last train."' }];
+    const a = (await (await chat(base, { messages: turn1 })).json()) as { choices: { message: { content: string } }[] };
+    expect(a.choices[0]!.message.content).toBe("Aniel tilted her head.\n\n((Canon settled for this story: train — Nobody in Crestia has heard of a 'train'. To change it, write ((canon: …)).))");
+    expect(gm[0]!.at(-2)!.content).toContain('"train": Nobody in Crestia has heard of a \'train\'.');
+    expect(gm[0]!.at(-2)!.content).toContain('[Length of this reply: short — s.]');
+    // A regenerated answer: the same chat, the stored decision, no new footnote.
+    const b = (await (await chat(base, { messages: turn1 })).json()) as { choices: { message: { content: string } }[] };
+    expect(decisions).toBe(1);
+    expect(b.choices[0]!.message.content).toBe('Aniel tilted her head.');
+    expect(gm[1]!.at(-2)!.content).toContain('"train": Nobody in Crestia');
+    // Next turn: the footnote never reaches the GM; ((canon: …)) leaves the message and becomes the player's point.
+    const turn2 = [...turn1, { role: 'assistant', content: a.choices[0]!.message.content }, { role: 'user', content: '"Is the train station far?" ((canon: there is one railway, in the capital))' }];
+    await chat(base, { messages: turn2 });
+    expect(decisions).toBe(1);
+    const sent = gm[2]!.map((m) => m.content).join('\n');
+    expect(sent).not.toContain('Canon settled');
+    expect(sent).not.toContain('((canon:');
+    expect(gm[2]!.at(-2)!.content).toContain('[Settled by the player for this story — keep to it]\n- there is one railway, in the capital');
+  });
+
+  it('refuses a model it does not know instead of playing on another one', async () => {
+    const base = await start(() => ({ kind: 'json', content: 'x' }));
+    const res = await chat(base, { model: 'gpt-4', messages: frontendChat });
+    expect(res.status).toBe(404);
+    const err = ((await res.json()) as { error: { message: string; code: string } }).error;
+    expect(err.code).toBe('model_not_found');
+    expect(err.message).toMatch(/^Unknown model "gpt-4"\. Use an alias from ro\.config\.yaml \(.*ds-flash.*\)/);
+    expect(fake!.requests).toHaveLength(0);
+  });
+
   it('adds the GM instructions at the end, strips old and new plans, adds plan tokens', async () => {
     const base = await start(() => ({ kind: 'json', content: '<plan>She knows nothing of trains.</plan>\n\n"Saint-Aubel," she said.' }));
-    const res = await chat(base, { model: 'gpt-4', messages: frontendChat, max_tokens: 300 });
+    const res = await chat(base, { messages: frontendChat, max_tokens: 300 });
     const data = (await res.json()) as { choices: { message: { content: string } }[] };
     expect(data.choices[0]!.message.content).toBe('"Saint-Aubel," she said.');
     const sent = fake!.requests[0]!.body;
