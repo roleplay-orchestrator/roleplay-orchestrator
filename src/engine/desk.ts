@@ -8,6 +8,7 @@
  */
 import { z } from 'zod';
 import { substituteMacros } from '../cards/assemble.ts';
+import { readByParagraph } from './paragraphs.ts';
 import type { RPCard } from '../cards/types.ts';
 
 /** With canon on (M2): a thing the player named aloud or showed that the people of the story may not know. */
@@ -26,16 +27,60 @@ export const DeskZ = z.object({
 export type Desk = z.infer<typeof DeskZ>;
 
 /** Who in the story perceives the player character's thoughts (prompts/gm/listeners.md), read once from the card (M1 v3). */
-export const ListenersZ = z.object({ listeners: z.array(z.object({ name: z.string(), how: z.string().nullish() })) });
-export const listenersText = (l: z.infer<typeof ListenersZ>) => l.listeners.map((x) => `- ${x.name}${x.how ? `: ${x.how}` : ''}`).join('\n');
+export const ListenersZ = z.object({ listeners: z.array(z.object({ name: z.string(), how: z.string().nullish(), hears: z.enum(['all', 'addressed']).nullish() })) });
+export type Listener = z.infer<typeof ListenersZ>['listeners'][number];
+/** Listeners the desk is told about: those who hear thoughts addressed to them (the desk leaves those in, like speech). */
+export const listenersText = (l: { listeners: Listener[] }) =>
+  l.listeners
+    .filter((x) => x.hears !== 'all')
+    .map((x) => `- ${x.name}${x.how ? `: ${x.how}` : ''}`)
+    .join('\n');
+/** Those who perceive whatever the player thinks (a telepath): the cut thoughts reach the GM in a block marked as theirs only. */
+export const overhearText = (l: { listeners: Listener[] }) =>
+  l.listeners
+    .filter((x) => x.hears === 'all')
+    .map((x) => `${x.name}${x.how ? ` (${x.how})` : ''}`)
+    .join('; ');
 
-/** The card as the listeners prompt reads it: description, personality, scenario, constant lore and the opening, cut to size. */
-export function listenersCard(c: RPCard, player: string): string {
+/**
+ * Who perceives the player's thoughts, read from a setup of any size by paragraph (src/engine/paragraphs.ts): a listener
+ * belongs to the paragraphs that name them, so a preset shared by many cards never carries one card's telepath into
+ * another, and a frontend's changing lorebook entries cost only their new paragraphs.
+ */
+export async function readListeners(
+  setup: string,
+  read: (chunk: string) => Promise<Listener[]>,
+  cache = new Map<string, Listener[]>(),
+  o: { chunkChars?: number; rethrow?: (e: unknown) => boolean } = {},
+): Promise<{ listeners: Listener[]; read: number }> {
+  const names = (x: Listener) => x.name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
+  const r = await readByParagraph(setup, read, { cache, owns: (x, b) => names(x).some((w) => b.toLowerCase().includes(w)), ...o });
+  const byName = new Map<string, Listener>();
+  for (const { item: x } of r.found) {
+    const k = x.name.trim().toLowerCase();
+    const had = byName.get(k);
+    // A paragraph that shows the listener hears every thought outweighs one that shows less.
+    if (!had || (x.hears === 'all' && had.hears !== 'all')) byName.set(k, x);
+  }
+  return { listeners: [...byName.values()], read: r.read };
+}
+
+/** The card in short for prompts that need the setting: description, personality, scenario, constant lore and the opening, cut to size. */
+export function cardSetting(c: RPCard, player: string): string {
   const constant = (c.lorebook?.entries ?? []).filter((e) => e.constant && e.enabled).map((e) => e.content).join('\n\n');
   return substituteMacros(
     [`Name: ${c.name}`, c.description, c.personality, c.scenario, constant.slice(0, 3000), c.firstMessage && `Opening:\n${c.firstMessage}`].filter(Boolean).join('\n\n'),
     { char: c.name, user: player },
   ).slice(0, 12000);
+}
+
+/**
+ * The card as the listeners prompt reads it: description, personality, scenario, every enabled lore entry (a character's
+ * abilities often live in a keyword entry) and the opening; readListeners splits it into chunks.
+ */
+export function listenersCard(c: RPCard, player: string): string {
+  const lore = (c.lorebook?.entries ?? []).filter((e) => e.enabled).map((e) => e.content);
+  return substituteMacros([`Name: ${c.name}`, c.description, c.personality, c.scenario, ...lore, c.firstMessage && `Opening:\n${c.firstMessage}`].filter(Boolean).join('\n\n'), { char: c.name, user: player });
 }
 
 type Range = [number, number];
@@ -175,8 +220,10 @@ export interface PublicView {
  * - 'quotes': program only — single-quoted thoughts are cut when the turn also has double-quoted speech;
  * - 'remove': the desk's private spans are cut as well (plus 'quotes');
  * - 'fence': the same spans are moved into a marked block the game master is told nobody perceived.
+ * With `overheard` (characters who perceive every thought, e.g. a telepath) the cut spans come back in a block marked
+ * as perceived by them only, so they can react and nobody else does.
  */
-export function publicView(input: string, desk: Desk | undefined, o: { player: string; mode: 'quotes' | 'remove' | 'fence' }): PublicView {
+export function publicView(input: string, desk: Desk | undefined, o: { player: string; mode: 'quotes' | 'remove' | 'fence'; overheard?: string }): PublicView {
   const speech = speechRanges(input);
   const cut: Range[] = [];
   const unmatched: string[] = [];
@@ -202,7 +249,8 @@ export function publicView(input: string, desk: Desk | undefined, o: { player: s
   let text = cutOut(input, all);
   const markers: string[] = [];
   if (unseen.length) markers.push(`[Done unseen — nobody else notices: ${unseen.join(' … ')}]`);
-  if (o.mode === 'fence' && cutText.length) markers.push(`[Only ${o.player} knows this; nobody in the story heard or saw it: ${cutText.join(' … ')}]`);
+  if (o.overheard && cutText.length) markers.push(`[Unspoken — only ${o.overheard} can perceive this. Everyone else knows nothing of it unless told aloud: ${cutText.join(' … ')}]`);
+  else if (o.mode === 'fence' && cutText.length) markers.push(`[Only ${o.player} knows this; nobody in the story heard or saw it: ${cutText.join(' … ')}]`);
   if (desk && desk.spoke === false && !speech.length) markers.push(`[${o.player} says nothing aloud this turn.]`);
   if (!text && !markers.length) text = `[${o.player} does nothing anyone can see or hear.]`;
   if (markers.length) text = [text, ...markers].filter(Boolean).join('\n\n');

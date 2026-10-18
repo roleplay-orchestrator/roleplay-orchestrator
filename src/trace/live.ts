@@ -8,14 +8,21 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Tracer } from './trace.ts';
 import { PrettyLog, parseShow } from './pretty.ts';
+import type { BudgetWatch } from '../llm/budget.ts';
 
-export function attachLiveLog(tracer: Tracer, o: { show?: string; out?: string; fallbackShow?: string }): string {
+export function attachLiveLog(tracer: Tracer, o: { show?: string; out?: string; fallbackShow?: string; budget?: BudgetWatch; write?: (t: string) => void }): string {
+  // The budget counts spend even when the live log is off (the terminal status line shows it too).
+  if (o.budget) tracer.on(o.budget.listen);
   const show = parseShow(o.show ?? process.env.RO_LOG_SHOW, o.fallbackShow ?? 'brief');
   const out = o.out ?? process.env.RO_LOG_OUT ?? 'stderr';
   if (!show.size || out === 'none') return 'off';
   let write: (t: string) => void;
   let color = false;
-  if (out === 'stderr' || out === 'stdout') {
+  if (o.write) {
+    // A screen of its own (the compat server's --tui) shows the lines.
+    write = o.write;
+    color = !process.env.NO_COLOR;
+  } else if (out === 'stderr' || out === 'stdout') {
     const stream = out === 'stderr' ? process.stderr : process.stdout;
     color = !!stream.isTTY && !process.env.NO_COLOR;
     write = (t) => stream.write(t);
@@ -23,6 +30,7 @@ export function attachLiveLog(tracer: Tracer, o: { show?: string; out?: string; 
     mkdirSync(dirname(out), { recursive: true });
     write = (t) => appendFileSync(out, t);
   }
-  tracer.on(new PrettyLog(write, { show, color }).listen);
-  return `${[...show].join(',')} → ${out}`;
+  const budget = o.budget;
+  tracer.on(new PrettyLog(write, { show, color, ...(budget ? { budget: () => budget.left() } : {}) }).listen);
+  return `${[...show].join(',')} → ${o.write ? 'screen' : out}`;
 }

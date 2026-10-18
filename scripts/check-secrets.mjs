@@ -9,8 +9,8 @@ import { readFileSync, existsSync, statSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 
 const PATTERNS = [
-  ['OpenAI-style key', /sk-[A-Za-z0-9_-]{20,}/],
-  ['Anthropic key', /sk-ant-[A-Za-z0-9_-]{20,}/],
+  ['OpenAI-style key', /\bsk-[A-Za-z0-9_-]{20,}/],
+  ['Anthropic key', /\bsk-ant-[A-Za-z0-9_-]{20,}/],
   ['BlockRun API key', /brk_live_[A-Za-z0-9_-]{8,}/],
   ['GitHub token', /gh[pousr]_[A-Za-z0-9]{30,}/],
   ['GitHub fine-grained token', /github_pat_[A-Za-z0-9_]{30,}/],

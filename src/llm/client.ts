@@ -25,7 +25,7 @@ import {
   type ModelSpec,
   type ProviderConfig,
   type SamplingParams,
-  type Usage, type ToolCall } from './types.ts';
+  type Usage, type ToolCall, type ReasoningLevel, type ProviderDialect } from './types.ts';
 import type { Tracer } from '../trace/trace.ts';
 
 class Semaphore {
@@ -73,6 +73,8 @@ export interface CallOptions {
    * "error" fails at once, "ignore" accepts the text. Default "ignore" at this level; roles set it.
    */
   refusal?: RefusalPolicy;
+  /** Abort signal: cancels the call when the signal fires. */
+  signal?: AbortSignal;
 }
 
 export interface JsonCallOptions extends CallOptions {
@@ -187,7 +189,7 @@ export class LLMClient {
       } catch (e) {
         lastError = e;
         if (e instanceof LLMError) {
-          if (e.kind === 'replay_miss') throw e;
+          if (e.kind === 'replay_miss' || e.kind === 'abort' || unknownModel(e)) throw e;
           if (e.kind === 'refusal') {
             refusedBy.push(model.model);
             if (opts.refusal === 'error') break;
@@ -239,7 +241,7 @@ export class LLMClient {
           result = await this.chatOne(model, { ...req, messages }, callOpts, responseFormat, attempt > 0 ? `repair${attempt}` : undefined);
         } catch (e) {
           lastErr = e;
-          if (e instanceof LLMError && e.kind === 'replay_miss') throw e;
+          if (e instanceof LLMError && (e.kind === 'replay_miss' || e.kind === 'abort' || unknownModel(e))) throw e;
           break; // try next model in chain
         }
         calls++;
@@ -291,6 +293,10 @@ export class LLMClient {
     const params: SamplingParams = { ...req.params };
     // Per-model body fields travel as params.extra, so they are part of the replay key and the request body.
     if (spec.extraBody) params.extra = { ...spec.extraBody, ...params.extra };
+    // Reasoning effort in the provider's own spelling; fields the request already sets win.
+    const reasoning = params.reasoning ?? spec.reasoning;
+    if (reasoning) params.extra = { ...reasoningBody(reasoning, provider.dialect ?? 'openai'), ...params.extra };
+    delete params.reasoning;
     if (req.sampleKey && params.seed === undefined) params.seed = seedFrom(req.sampleKey);
     const keyInput: CacheKeyInput = {
       provider: provider.id,
@@ -330,6 +336,7 @@ export class LLMClient {
       throw err;
     }
 
+    if (opts.signal?.aborted) throw new LLMError('Aborted', 'abort');
     const maxAttempts = opts.maxAttempts ?? 5;
     let maxTokens = params.max_tokens;
     let lastError: unknown;
@@ -341,9 +348,11 @@ export class LLMClient {
         }
       : undefined;
     for (let attempt = 1; attempt <= maxAttempts + 4; attempt++) {
+      if (opts.signal?.aborted) throw new LLMError('Aborted', 'abort');
       const release = await this.semaphores.get(provider.id)!.acquire();
       const started = Date.now();
       try {
+        if (opts.signal?.aborted) throw new LLMError('Aborted', 'abort');
         if (emitted && onDelta) {
           onDelta({ reset: true });
           emitted = false;
@@ -351,10 +360,10 @@ export class LLMClient {
         const callParams = { ...params, max_tokens: maxTokens };
         const raw =
           provider.transport === 'queue'
-            ? await this.queueCall(provider, spec, req.messages, callParams, responseFormat, key)
+            ? await this.queueCall(provider, spec, req.messages, callParams, responseFormat, key, opts.signal)
             : streaming
-              ? await this.httpStreamCall(provider, spec, req.messages, callParams, responseFormat, req.noCache, started, onDelta)
-              : await this.httpCall(provider, spec, req.messages, callParams, responseFormat, req.noCache);
+              ? await this.httpStreamCall(provider, spec, req.messages, callParams, responseFormat, req.noCache, started, onDelta, opts.signal)
+              : await this.httpCall(provider, spec, req.messages, callParams, responseFormat, req.noCache, opts.signal);
         const latencyMs = Date.now() - started;
         const choice = raw.choices?.[0];
         let content: string = choice?.message?.content ?? '';
@@ -397,7 +406,11 @@ export class LLMClient {
         return result;
       } catch (e) {
         lastError = e;
-        const err = e instanceof LLMError ? e : classifyError(e);
+        const err = e instanceof LLMError ? e : classifyError(e, opts.signal);
+        if (err.kind === 'abort') {
+          if (span && tracer && !span.endedAt) tracer.end(span, { attempts: attempt, aborted: true }, err);
+          throw err;
+        }
         if (err.kind === 'refusal') {
           // Refusals are final for this model (checkRefusal already closed the span).
           if (span && tracer && !span.endedAt) tracer.end(span, { attempts: attempt, refusal: true }, err);
@@ -461,19 +474,22 @@ export class LLMClient {
     params: SamplingParams,
     responseFormat: Record<string, unknown> | undefined,
     noCache?: boolean,
+    signal?: AbortSignal,
   ): Promise<any> {
     const url = provider.baseUrl.replace(/\/+$/, '') + '/chat/completions';
     let res;
+    const timeout = AbortSignal.timeout(provider.timeoutMs ?? 180_000);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
       res = await undiciFetch(url, {
         method: 'POST',
         headers: this.headers(provider, noCache),
         body: JSON.stringify({ ...provider.extraBody, ...this.buildBody(spec, messages, params, responseFormat, false) }),
-        signal: AbortSignal.timeout(provider.timeoutMs ?? 180_000),
+        signal: combined,
         dispatcher: this.dispatcher,
       });
     } catch (e) {
-      throw classifyError(e);
+      throw classifyError(e, signal);
     }
     const text = await res.text();
     if (!res.ok) throw httpError(res.status, text, res.headers.get('retry-after'));
@@ -497,19 +513,22 @@ export class LLMClient {
     noCache: boolean | undefined,
     started: number,
     onDelta?: (d: StreamDelta) => void,
+    signal?: AbortSignal,
   ): Promise<any> {
     const url = provider.baseUrl.replace(/\/+$/, '') + '/chat/completions';
     let res;
+    const timeout = AbortSignal.timeout(provider.timeoutMs ?? 180_000);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
       res = await undiciFetch(url, {
         method: 'POST',
         headers: this.headers(provider, noCache, true),
         body: JSON.stringify({ ...provider.extraBody, ...this.buildBody(spec, messages, params, responseFormat, true) }),
-        signal: AbortSignal.timeout(provider.timeoutMs ?? 180_000),
+        signal: combined,
         dispatcher: this.dispatcher,
       });
     } catch (e) {
-      throw classifyError(e);
+      throw classifyError(e, signal);
     }
     if (!res.ok) throw httpError(res.status, await res.text(), res.headers.get('retry-after'));
     const ctype = res.headers.get('content-type') ?? '';
@@ -583,7 +602,7 @@ export class LLMClient {
       if (!done && buf.startsWith('data:')) handle(buf.slice(5).trim());
     } catch (e) {
       if (e instanceof LLMError) throw e;
-      throw classifyError(e);
+      throw classifyError(e, signal);
     }
     if (!done && !finishReason) throw new LLMError('Stream ended before completion', 'network');
     return {
@@ -602,6 +621,7 @@ export class LLMClient {
     params: SamplingParams,
     responseFormat: Record<string, unknown> | undefined,
     key: string,
+    signal?: AbortSignal,
   ): Promise<any> {
     const dir = provider.queueDir ?? 'runs/queue';
     const id = key.slice(0, 24);
@@ -615,6 +635,7 @@ export class LLMClient {
     }
     const deadline = Date.now() + (provider.timeoutMs ?? 60 * 60_000);
     while (Date.now() < deadline) {
+      if (signal?.aborted) throw new LLMError('Aborted', 'abort');
       if (existsSync(doneTxt)) {
         // Plain-text answer: easier for a worker than writing escaped JSON.
         await new Promise((res) => setTimeout(res, 500));
@@ -720,6 +741,26 @@ function addU(a: Usage, b: Usage): Usage {
   };
 }
 
+/**
+ * Reasoning effort as each provider spells it. OpenRouter: `reasoning: {effort}` or `{enabled: false}` (ignored by
+ * models that do not reason). OpenAI-style and Gemini's OpenAI endpoint: `reasoning_effort` ("none" turns Gemini's
+ * thinking off; OpenAI models cannot switch it off, so "off" asks for the least). DeepSeek picks reasoning by model.
+ */
+export function reasoningBody(level: ReasoningLevel, dialect: ProviderDialect): Record<string, unknown> {
+  if (dialect === 'openrouter') return level === 'off' ? { reasoning: { enabled: false } } : { reasoning: { effort: level } };
+  if (dialect === 'gemini') return { reasoning_effort: level === 'off' ? 'none' : level === 'minimal' ? 'low' : level };
+  if (dialect === 'openai') return { reasoning_effort: level === 'off' ? 'minimal' : level };
+  return {};
+}
+
+/**
+ * The provider does not know the model (a typo in a model id): another model would answer in its place, which is
+ * never what was asked (the owner's rule: refuse a wrong model, do not substitute), so no fallback is tried.
+ */
+export function unknownModel(e: LLMError): boolean {
+  return e.kind === 'client' && (e.status === 404 || (e.status === 400 && /model/i.test(`${e.message} ${e.body ?? ''}`)));
+}
+
 function toUsage(u: any, messages: ChatMessage[], content: string, reasoning?: string): Usage {
   if (u && typeof u.prompt_tokens === 'number') {
     return {
@@ -758,11 +799,13 @@ function providerError(json: any, status: number, raw: string): LLMError {
   return new LLMError(`Provider error: ${text.slice(0, 500)}`, kind, status, raw.slice(0, 2000));
 }
 
-function classifyError(e: unknown): LLMError {
+function classifyError(e: unknown, signal?: AbortSignal): LLMError {
   if (e instanceof LLMError) return e;
+  if (signal?.aborted) return new LLMError('Aborted', 'abort');
   const msg = e instanceof Error ? e.message : String(e);
   const name = e instanceof Error ? e.name : '';
-  if (name === 'TimeoutError' || /timeout|aborted/i.test(msg)) return new LLMError(msg, 'timeout');
+  if (name === 'AbortError') return new LLMError(msg, 'abort');
+  if (name === 'TimeoutError' || /timeout/i.test(msg)) return new LLMError(msg, 'timeout');
   return new LLMError(msg, 'network');
 }
 

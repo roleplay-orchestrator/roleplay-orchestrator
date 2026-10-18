@@ -1,11 +1,13 @@
-# Roleplay Orchestrator — configuration (FR-P1, FR-A3).
-#
-# Layers, later wins: built-in defaults ← this file ← ro.config.local.yaml (gitignored) ← $RO_CONFIG ← CLI flags.
+# Roleplay Orchestrator — default configuration (FR-P1, FR-A3). Part of the repository: do not edit it for yourself.
+# Your own settings go to ro.config.yaml next to it (gitignored, optional): only what you change, e.g.
+#   roles: { desk: { model: luna } }
+# Layers, later wins: built-in defaults ← this file ← ro.config.yaml ← ro.config.local.yaml ← $RO_CONFIG ← CLI flags.
 # Secrets never go here: write ${VAR} or ${VAR:-default} and keep the value in .env or the environment.
 # An api key written inline is refused at load time.
 
 version: 1
-defaultProvider: claw
+# Provider of a full model id that has no alias below (e.g. a client asking for "z-ai/glm-5.3-air").
+defaultProvider: or
 
 providers:
   # Local ClawRouter proxy with free models: `npx @blockrun/clawrouter`
@@ -30,6 +32,23 @@ providers:
     timeoutMs: 300000
     reportsCost: true
     extraBody: { usage: { include: true } }
+  # Google AI Studio (Gemini API): models as aistudio/<model>, e.g. aistudio/gemini-3.8-flash. The key: GEMINI_API_KEY
+  # in .env, or the API key the player enters in the client (sent only to this provider).
+  aistudio:
+    baseUrl: https://generativelanguage.googleapis.com/v1beta/openai
+    apiKey: ${GEMINI_API_KEY:-}
+    dialect: gemini
+    prefix: aistudio
+    timeoutMs: 300000
+  # DeepSeek's own API: deepseek-api/<model>, e.g. deepseek-api/deepseek-chat. The key: DEEPSEEK_API_KEY or the client's.
+  deepseek-api:
+    baseUrl: https://api.deepseek.com/v1
+    apiKey: ${DEEPSEEK_API_KEY:-}
+    dialect: deepseek
+    prefix: deepseek-api
+    timeoutMs: 300000
+  # Any other OpenAI-compatible endpoint: define it here and ask for openai-compat/<model>/<provider id>,
+  # e.g. openai-compat/llama-3.3-70b/lmstudio. Prefixes must not be OpenRouter vendors (google, deepseek, openai…).
   # Examples — uncomment and set the variables in .env:
   # ollama:
   #   baseUrl: http://localhost:11434/v1
@@ -40,38 +59,39 @@ providers:
 
 # Short names → provider + model id. structured: how JSON is requested (json_schema | json_object | prompt).
 models:
-  ds-flash: { provider: claw, model: free/deepseek-v4-flash, structured: json_object, contextWindow: 128000 }
-  mistral-l3: { provider: claw, model: free/mistral-large-3-675b, structured: json_object, contextWindow: 128000 }
-  qwen35: { provider: claw, model: free/qwen3.5-122b-a10b, structured: json_object, contextWindow: 128000 }
-  glm47: { provider: claw, model: free/glm-4.7, structured: json_object, contextWindow: 128000 }
-  gpt-oss: { provider: claw, model: free/gpt-oss-120b, structured: json_object, contextWindow: 128000 }
-  # OpenRouter catalogue (prices per 1M tokens in/out as of 2026-10-10). "noreason" switches thinking off.
+  ds-flash: { provider: claw, model: free/deepseek-v4-flash, structured: json_object }
+  mistral-l3: { provider: claw, model: free/mistral-large-3-675b, structured: json_object }
+  qwen35: { provider: claw, model: free/qwen3.5-122b-a10b, structured: json_object }
+  glm47: { provider: claw, model: free/glm-4.7, structured: json_object }
+  gpt-oss: { provider: claw, model: free/gpt-oss-120b, structured: json_object }
+  # OpenRouter catalogue (prices per 1M tokens in/out as of 2026-10-10). Only aliases: reasoning and context are
+  # left to the client (compat) or to roles below; "-nr" variants are the explicit no-reasoning ones.
   # Model behaviour by role is tracked in docs/research/model-journal.md.
-  or-ds-flash: { provider: or, model: deepseek/deepseek-v4-flash, structured: json_object, contextWindow: 1000000, note: "$0.02/$1.28" }
-  or-ds-flash-nr: { provider: or, model: deepseek/deepseek-v4-flash, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { enabled: false } } }
-  qwen37f: { provider: or, model: qwen/qwen3.7-flash, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { enabled: false } }, note: "$0.03/$0.13" }
-  gemma4: { provider: or, model: google/gemma-4-31b-it, structured: json_object, contextWindow: 262144, note: "$0.09/$0.34" }
-  haiku55: { provider: or, model: anthropic/claude-haiku-5.5, structured: prompt, contextWindow: 1000000, note: "$0.10/$0.50" }
-  mistral-s: { provider: or, model: mistralai/mistral-small-2603, structured: json_object, contextWindow: 262144, note: "$0.15/$0.60" }
-  glm53f: { provider: or, model: z-ai/glm-5.3-flash, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { effort: low } }, note: "$0.15/$0.50, reasoning mandatory" }
-  luna: { provider: or, model: openai/gpt-5.6-luna, structured: json_schema, contextWindow: 1000000, extraBody: { reasoning: { effort: low } }, note: "$0.20/$1.20" }
-  minimax-her: { provider: or, model: minimax/minimax-m2-her, structured: prompt, contextWindow: 65536, note: "$0.30/$1.20, tuned for role-play" }
-  cydonia: { provider: or, model: thedrummer/cydonia-24b-v4.1, structured: prompt, contextWindow: 131072, note: "$0.30/$0.50, RP fine-tune" }
-  kimi26: { provider: or, model: moonshotai/kimi-k2.6, structured: json_object, contextWindow: 262144, extraBody: { reasoning: { enabled: false } }, note: "$0.47/$2.45" }
-  mistral-l: { provider: or, model: mistralai/mistral-large-2512, structured: json_object, contextWindow: 262144, note: "$0.50/$1.50" }
-  ds-pro: { provider: or, model: deepseek/deepseek-v4-pro, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { enabled: false } }, note: "$0.95/$1.90" }
-  sonnet55: { provider: or, model: anthropic/claude-sonnet-5.5, structured: prompt, contextWindow: 1000000, note: "$2/$10 — strong reference, use sparingly" }
+  or-ds-flash: { provider: or, model: deepseek/deepseek-v4-flash, structured: json_object, note: "$0.02/$1.28" }
+  or-ds-flash-nr: { provider: or, model: deepseek/deepseek-v4-flash, structured: json_object, reasoning: off }
+  qwen37f: { provider: or, model: qwen/qwen3.7-flash, structured: json_object, note: "$0.03/$0.13" }
+  gemma4: { provider: or, model: google/gemma-4-31b-it, structured: json_object, note: "$0.09/$0.34" }
+  haiku55: { provider: or, model: anthropic/claude-haiku-5.5, structured: prompt, note: "$0.10/$0.50" }
+  mistral-s: { provider: or, model: mistralai/mistral-small-2603, structured: json_object, note: "$0.15/$0.60" }
+  glm53f: { provider: or, model: z-ai/glm-5.3-flash, structured: json_object, note: "$0.15/$0.50, always reasons" }
+  luna: { provider: or, model: openai/gpt-5.6-luna, structured: json_schema, note: "$0.20/$1.20" }
+  minimax-her: { provider: or, model: minimax/minimax-m2-her, structured: prompt, note: "$0.30/$1.20, tuned for role-play" }
+  cydonia: { provider: or, model: thedrummer/cydonia-24b-v4.1, structured: prompt, note: "$0.30/$0.50, RP fine-tune" }
+  kimi26: { provider: or, model: moonshotai/kimi-k2.6, structured: json_object, note: "$0.47/$2.45" }
+  mistral-l: { provider: or, model: mistralai/mistral-large-2512, structured: json_object, note: "$0.50/$1.50" }
+  ds-pro: { provider: or, model: deepseek/deepseek-v4-pro, structured: json_object, note: "$0.95/$1.90" }
+  sonnet55: { provider: or, model: anthropic/claude-sonnet-5.5, structured: prompt, note: "$2/$10 — strong reference, use sparingly" }
   # Added after the model survey (docs/research/model-research-2026-10.md).
-  haiku55-nr: { provider: or, model: anthropic/claude-haiku-5.5, structured: prompt, contextWindow: 1000000, extraBody: { reasoning: { enabled: false } }, note: "$0.10/$0.50, thinking off" }
-  ds41f: { provider: or, model: deepseek/deepseek-v4.1-flash, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { enabled: false } }, note: "$0.30/$1.20; most used for RP on OpenRouter" }
-  qwen38f: { provider: or, model: qwen/qwen3.8-flash, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { enabled: false } }, note: "$0.15/$0.47" }
-  glm53: { provider: or, model: z-ai/glm-5.3, structured: json_object, contextWindow: 1000000, extraBody: { reasoning: { effort: low } }, note: "$0.04/$4.80; best open prose (EQ-Bench CW #6), reasoning model" }
-  gemini38f: { provider: or, model: google/gemini-3.8-flash, structured: json_schema, contextWindow: 1000000, extraBody: { reasoning: { effort: low } }, note: "$0.75/$3.75; Arena creative #7; strong judge family" }
-  gemini31pro: { provider: or, model: google/gemini-3.1-pro-preview, structured: json_schema, contextWindow: 1000000, extraBody: { reasoning: { effort: low } }, note: "$2/$12; EQ-Bench 4 user simulator" }
-  minimax-m3: { provider: or, model: minimax/minimax-m3, structured: json_object, contextWindow: 1000000, note: "$0.30/$1.20" }
-  opus55: { provider: or, model: anthropic/claude-opus-5.5, structured: prompt, contextWindow: 1000000, note: "$4/$20 — top of every creative-writing chart; reference only" }
-  sonnet: { provider: queue, model: claude-sonnet, structured: prompt, contextWindow: 200000 }
-  opus: { provider: queue, model: claude-opus, structured: prompt, contextWindow: 200000 }
+  haiku55-nr: { provider: or, model: anthropic/claude-haiku-5.5, structured: prompt, reasoning: off, note: "$0.10/$0.50, thinking off" }
+  ds41f: { provider: or, model: deepseek/deepseek-v4.1-flash, structured: json_object, note: "$0.30/$1.20; most used for RP on OpenRouter" }
+  qwen38f: { provider: or, model: qwen/qwen3.8-flash, structured: json_object, note: "$0.15/$0.47" }
+  glm53: { provider: or, model: z-ai/glm-5.3, structured: json_object, note: "$0.04/$4.80; best open prose (EQ-Bench CW #6), reasoning model" }
+  gemini38f: { provider: or, model: google/gemini-3.8-flash, structured: json_schema, note: "$0.75/$3.75; Arena creative #7; strong judge family" }
+  gemini31pro: { provider: or, model: google/gemini-3.1-pro-preview, structured: json_schema, note: "$2/$12; EQ-Bench 4 user simulator" }
+  minimax-m3: { provider: or, model: minimax/minimax-m3, structured: json_object, note: "$0.30/$1.20" }
+  opus55: { provider: or, model: anthropic/claude-opus-5.5, structured: prompt, note: "$4/$20 — top of every creative-writing chart; reference only" }
+  sonnet: { provider: queue, model: claude-sonnet, structured: prompt }
+  opus: { provider: queue, model: claude-opus, structured: prompt }
 
 # Per-role model, generation parameters, prompt template and fallback chain.
 # A namespaced role ("judge:leak") inherits from "judge", which inherits from "default".
@@ -88,7 +108,7 @@ roles:
   judge:
     model: ${RO_JUDGE:-luna}
     fallbacks: [haiku55, or-ds-flash]
-    params: { temperature: 0, max_tokens: 3000 }
+    params: { temperature: 0, max_tokens: 3000, reasoning: low }
     refusal: error
   # Simulated player of free-play sessions; keeps its model whatever engine model the bench runs.
   player:
@@ -103,12 +123,16 @@ roles:
   # State scribe of baseline-*-state (same engine model unless set).
   scribe: { params: { temperature: 0, max_tokens: 1500 }, refusal: ignore }
   # Compatibility server (npm run serve): the GM pipeline behind an OpenAI-compatible endpoint for RisuAI/SillyTavern.
+  # The client's own settings (temperature, max tokens, reasoning, extra fields) win over these; see docs/compat.md.
   compat: { model: "${RO_COMPAT_MODEL:-luna}", stream: true, params: { temperature: 0.8, max_tokens: 1200 }, refusal: fallback, fallbacks: [haiku55, or-ds-flash] }
   # Reply-size decision of gm-sized (same engine model unless set).
-  sizer: { params: { temperature: 0, max_tokens: 200 }, refusal: ignore }
+  # Auxiliary calls are short structured tasks: little reasoning keeps them fast.
+  sizer: { params: { temperature: 0, max_tokens: 200, reasoning: low }, refusal: ignore }
   # The turn desk (docs/research/ignorance.md, M1): reply size plus the private parts of the player's turn; same engine model unless set.
-  desk: { params: { temperature: 0, max_tokens: 1200 }, refusal: ignore }
-  canon: { params: { temperature: 0, max_tokens: 1500 }, refusal: ignore }
+  desk: { params: { temperature: 0, max_tokens: 1200, reasoning: low }, refusal: ignore }
+  canon: { params: { temperature: 0, max_tokens: 1500, reasoning: low }, refusal: ignore }
+  # Format keeper of the compat server (docs/research/format-keeper.md): reads the card's output elements, repairs replies.
+  format: { params: { temperature: 0, max_tokens: 2000, reasoning: low }, refusal: ignore }
   # Characters consulted by the agent GM (gm-agent); same engine model unless set.
   character: { params: { temperature: 0.8, max_tokens: 600 }, refusal: ignore }
   # Chronicler of the long-game memory modes (baseline-plan-sum, -recap); same engine model unless set.

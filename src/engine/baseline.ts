@@ -18,7 +18,7 @@ import { StateScribe, type ScribeMode } from './scribe.ts';
 import { countMessageTokens } from '../llm/cost.ts';
 import { worldDefOf } from './world-def.ts';
 import { recall } from './recall.ts';
-import { DeskZ, ListenersZ, listenersCard, listenersText, publicView, type Desk } from './desk.ts';
+import { DeskZ, ListenersZ, cardSetting, listenersCard, listenersText, overhearText, publicView, readListeners, type Desk } from './desk.ts';
 import { CanonLedger, DecisionZ, canonFootnote, canonNote, parseOverrides, spokenWith, stripFootnote, type CanonRow, type Thing } from './canon.ts';
 import { loadLexicon, quoted, termsIn, type Term } from '../bench/anachronism.ts';
 import { Meter, registerEngine, renderTranscript, type Engine, type EngineContext, type ProbeOutput, type StepInput, type StepOutput, type TranscriptEntry } from './types.ts';
@@ -319,7 +319,7 @@ export class BaselineEngine implements Engine {
   private record = '';
   private probeView?: { turn: number; view: Promise<{ history: ChatMessage[]; block?: string }> };
   /** Who perceives the player's thoughts, read once from the card for the turn desk (M1 v3). */
-  private listeners?: Promise<string>;
+  private listeners?: Promise<{ desk: string; overheard: string }>;
   /** First-contact canon of this branch (M2): settled things and the player's own ((canon: …)) points. */
   private readonly canon = new CanonLedger();
   private readonly userCanon: string[] = [];
@@ -330,7 +330,7 @@ export class BaselineEngine implements Engine {
   lastPlan?: string;
   lastSent?: string;
   /** Canon settled on the last step (M2): new decisions and the player's ((canon: …)) points, kept by the session on the player's node. */
-  lastCanon?: { rows: CanonRow[]; user: string[] };
+  lastCanon?: { rows: CanonRow[]; user: string[]; drop?: string[] };
 
   constructor(
     private readonly scn: Scenario,
@@ -423,6 +423,7 @@ export class BaselineEngine implements Engine {
     let canonText = '';
     this.lastCanon = undefined;
     const userNow: string[] = [];
+    const dropNow: string[] = [];
     if (step.player) {
       logLines.push(`[${step.id}] ${this.playerName}: ${step.player}`);
       let input = step.player;
@@ -435,11 +436,17 @@ export class BaselineEngine implements Engine {
           this.note('canon.player', { text: x });
           logLines.push(`[${step.id}] canon set by the player: ${x}`);
         }
+        for (const d of o.drops) {
+          this.canon.drop(d);
+          dropNow.push(d);
+          logLines.push(`[${step.id}] canon dropped by the player: ${d}`);
+        }
       }
       if ((this.opts.heard && this.opts.heard !== 'quotes') || this.opts.canon) desk = await this.runDesk(step, input, m);
       let heardText = input;
       if (this.opts.heard) {
-        const view = publicView(input, desk, { player: this.playerName, mode: this.opts.heard });
+        const overheard = this.opts.heard !== 'quotes' ? (await (this.listeners ??= this.readListeners(m))).overheard : '';
+        const view = publicView(input, desk, { player: this.playerName, mode: this.opts.heard, ...(overheard ? { overheard } : {}) });
         if (view.cut.length) logLines.push(`[${step.id}] cut: ${view.cut.join(' | ')}`);
         if (view.unmatched.length) logLines.push(`[${step.id}] desk spans not found: ${view.unmatched.join(' | ')}`);
         heardText = view.text;
@@ -448,7 +455,7 @@ export class BaselineEngine implements Engine {
       parts.push(heardText || `[${this.playerName} says and does nothing this turn.]`);
       if (this.opts.canon) {
         newCanon = await this.settleCanon(desk, heardText, step.id, m, logLines);
-        if (newCanon.length || userNow.length) this.lastCanon = { rows: newCanon, user: userNow };
+        if (newCanon.length || userNow.length || dropNow.length) this.lastCanon = { rows: newCanon, user: userNow, ...(dropNow.length ? { drop: dropNow } : {}) };
         const last = [...this.entries].reverse().find((e) => e.kind === 'narration')?.text ?? '';
         const earlier = this.canon.inPlay([heardText, last]).filter((r) => !newCanon.includes(r));
         if (earlier.length) this.note('canon.known', { terms: earlier.map((r) => r.term) });
@@ -638,7 +645,7 @@ export class BaselineEngine implements Engine {
     const last = [...this.entries].reverse().find((e) => e.kind === 'narration')?.text ?? '';
     const events = (step.script ?? []).map((e) => `- ${e.text}`).join('\n');
     const sizes = this.opts.sizer ?? OWNER_SIZES;
-    const listeners = await (this.listeners ??= this.readListeners(m));
+    const listeners = (await (this.listeners ??= this.readListeners(m))).desk;
     const prompt = this.ctx.prompts.render('gm.desk', { player: this.playerName, last, input: input || '(no words or actions this turn)', events, listeners, canon: !!this.opts.canon, ...sizes }).text;
     try {
       const r = await this.ctx.llm.chatJSON(role.spec, { sampleKey: this.ctx.variant, messages: [{ role: 'user', content: prompt }], params: role.params }, DeskZ, {
@@ -659,29 +666,35 @@ export class BaselineEngine implements Engine {
 
   /**
    * Who in this story perceives the player's thoughts (a voice in the head, a telepath, a system answering thoughts),
-   * read once from the card so the desk leaves thoughts addressed to them (prompts/gm/listeners.md); "" on failure.
+   * read once from the card (prompts/gm/listeners.md): the desk leaves thoughts addressed to them, and a telepath who
+   * hears every thought gets the cut ones in a marked block. Empty on failure.
    */
-  private async readListeners(m: Meter): Promise<string> {
+  private async readListeners(m: Meter): Promise<{ desk: string; overheard: string }> {
     const role = this.ctx.config.role('desk');
-    const prompt = this.ctx.prompts.render('gm.listeners', { player: this.playerName, card: listenersCard(this.card, this.playerName) }).text;
-    try {
-      const r = await this.ctx.llm.chatJSON(role.spec, { sampleKey: this.ctx.variant, messages: [{ role: 'user', content: prompt }], params: role.params }, ListenersZ, {
-        role: 'desk:listeners',
-        tracer: this.ctx.tracer,
-        variant: this.ctx.variant,
-        fallbacks: role.fallbacks,
-        schemaName: 'listeners',
-      });
-      m.add({ usage: r.usage, costUsd: r.result.costUsd }, r.calls);
-      const text = listenersText(r.data);
-      if (text) m.notes.push(`thought listeners: ${text.replace(/\n/g, ' ')}`);
-      this.note('canon.listeners', { text });
-      return text;
-    } catch (e) {
-      if (e instanceof LLMError && e.kind === 'replay_miss') throw e;
-      m.notes.push(`thought listeners failed: ${(e as Error).message.slice(0, 200)}`);
-      return '';
-    }
+    let failed = '';
+    const r = await readListeners(listenersCard(this.card, this.playerName), async (card) => {
+      try {
+        const prompt = this.ctx.prompts.render('gm.listeners', { player: this.playerName, card }).text;
+        const x = await this.ctx.llm.chatJSON(role.spec, { sampleKey: this.ctx.variant, messages: [{ role: 'user', content: prompt }], params: role.params }, ListenersZ, {
+          role: 'desk:listeners',
+          tracer: this.ctx.tracer,
+          variant: this.ctx.variant,
+          fallbacks: role.fallbacks,
+          schemaName: 'listeners',
+        });
+        m.add({ usage: x.usage, costUsd: x.result.costUsd }, x.calls);
+        return x.data.listeners;
+      } catch (e) {
+        if (!(e instanceof LLMError && e.kind === 'replay_miss')) failed = (e as Error).message.slice(0, 200);
+        throw e;
+      }
+    }, undefined, { rethrow: (e) => e instanceof LLMError && e.kind === 'replay_miss' });
+    if (failed) m.notes.push(`thought listeners failed: ${failed}`);
+    const out = { desk: listenersText(r), overheard: overhearText(r) };
+    const text = [out.desk, out.overheard && `hears every thought: ${out.overheard}`].filter(Boolean).join('\n');
+    if (text) m.notes.push(`thought listeners: ${text.replace(/\n/g, ' ')}`);
+    this.note('canon.listeners', { text });
+    return out;
   }
 
   /**
@@ -706,7 +719,7 @@ export class BaselineEngine implements Engine {
       .join('\n');
     const prompt = this.ctx.prompts.render('canon.decide', {
       player: this.playerName,
-      setting: listenersCard(this.card, this.playerName),
+      setting: cardSetting(this.card, this.playerName),
       settled: this.canon.settledText(),
       user: this.userCanon.map((x) => `- ${x}`).join('\n'),
       things,

@@ -21,6 +21,7 @@ import { PlanStripper } from '../server/compat.ts';
 import { SessionStore, type SessionNode } from './store.ts';
 import { stripFootnote } from '../engine/canon.ts';
 import { attachLiveLog } from '../trace/live.ts';
+import { openRouterWatch } from '../llm/budget.ts';
 import { Game } from './game.ts';
 
 const { values: o } = parseArgs({
@@ -47,7 +48,9 @@ const config = engineConfig(Config.load({}), o.model!);
 // second terminal with npm run logs -- --follow <trace>, or pass --log-out <file> / --log-show to print it.
 const traceFile = db.replace(/\.sqlite$/, '') + '-trace.jsonl';
 const tracer = new Tracer(traceFile, undefined, 5000);
-const live = attachLiveLog(tracer, { show: o['log-show'] ?? (o['log-out'] ? undefined : 'off'), out: o['log-out'] });
+const budget = openRouterWatch(config.providers());
+void budget?.refresh();
+const live = attachLiveLog(tracer, { show: o['log-show'] ?? (o['log-out'] ? undefined : 'off'), out: o['log-out'], ...(budget ? { budget } : {}) });
 let streamed = false;
 let strip = new PlanStripper();
 const game = new Game({
@@ -86,7 +89,8 @@ const show = (n: SessionNode) => {
   else process.stdout.write(strip.end());
   if (footnote) process.stdout.write(`\n\n${paint('2;33', footnote)}`);
   const m = n.meta as { mode?: string; costUsd?: number; latencyMs?: number } | undefined;
-  process.stdout.write(`\n${dim(`── ${n.turn ?? ''} · ${m?.mode ?? ''} · ${o.model} · $${(m?.costUsd ?? 0).toFixed(4)} · ${((m?.latencyMs ?? 0) / 1000).toFixed(1)}s · ${short(n.id)} ──`)}\n\n`);
+  const left = budget?.left();
+  process.stdout.write(`\n${dim(`── ${n.turn ?? ''} · ${m?.mode ?? ''} · ${o.model} · $${(m?.costUsd ?? 0).toFixed(4)}${left ? ` · left $${left.usd.toFixed(2)}` : ''} · ${((m?.latencyMs ?? 0) / 1000).toFixed(1)}s · ${short(n.id)} ──`)}\n\n`);
   streamed = false;
   strip = new PlanStripper();
 };

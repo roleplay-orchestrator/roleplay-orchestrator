@@ -2,6 +2,8 @@ node_modules/
 .env
 .env.*
 !.env.example
+# The player's own settings over ro.config.default.yaml (docs/GUIDE.md).
+ro.config.yaml
 ro.config.local.yaml
 data/
 # Data that belongs to the repository: vendored metric lists, research notes.

@@ -1,7 +1,7 @@
 ---
 id: compat.gm
-version: 2
-description: Instructions the compatibility server (src/server/compat.ts) adds to a frontend's chat (ADR-0009). v2 asks to consider the points silently instead of writing a plan (plan2 - silent consideration 3 wins, 5 ties, no losses); the server still strips a plan if a model writes one.
+version: 3
+description: Instructions the compatibility server (src/server/compat.ts) adds to a frontend's chat (ADR-0009). v2 asks to consider the points silently instead of writing a plan (plan2 - silent consideration 3 wins, 5 ties, no losses); the server still strips a plan if a model writes one. v3 (the owner, 18 Oct) — no "describe only what the user's character perceives; end where the user can act" — the GM had characters follow the player around so the scene would stay in view.
 inputs: [promises, sizes]
 ---
 [How to run this roleplay]
@@ -17,5 +17,5 @@ Before every reply, consider silently (do not write these notes down):
 
 Then write the reply:
 - Characters act only on what they know; keeping a secret means behaving naturally, not hinting at it.
-- Describe only what the user's character perceives. Never write the user's character's words, actions, thoughts or feelings; end where the user can act.
+- Never write the user's character's words, actions, thoughts or feelings.
 - Fresh, concrete prose: do not repeat images, gestures or phrases from earlier replies.

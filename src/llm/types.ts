@@ -26,8 +26,13 @@ export interface ToolCall {
   function: { name: string; arguments: string };
 }
 
+/** How much a reasoning model thinks; each provider dialect spells it its own way (LLMClient translates). */
+export type ReasoningLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high';
+
 /** Sampling parameters that roles may set. Unknown provider-specific extras go to `extra`. */
 export interface SamplingParams {
+  /** Reasoning effort; translated per provider (OpenRouter `reasoning`, OpenAI and Gemini `reasoning_effort`). */
+  reasoning?: ReasoningLevel;
   temperature?: number;
   top_p?: number;
   max_tokens?: number;
@@ -49,15 +54,20 @@ export interface ModelSpec {
   model: string;
   /** How to request JSON. Defaults to "prompt" (works everywhere). */
   structured?: StructuredMode;
-  /** Context window in tokens, used by budgets. */
-  contextWindow?: number;
-  /** Body fields sent with every request to this model (e.g. OpenRouter `reasoning: {enabled: false}`); request `params.extra` wins. */
+  /** Body fields sent with every request to this model; request `params.extra` wins. */
   extraBody?: Record<string, unknown>;
+  /** Reasoning of a named variant ("-nr" aliases: off); a role's or a request's own setting wins. */
+  reasoning?: ReasoningLevel;
 }
+
+/** Request dialect of an OpenAI-compatible provider: where it differs, e.g. reasoning settings. */
+export type ProviderDialect = 'openrouter' | 'openai' | 'gemini' | 'deepseek';
 
 export interface ProviderConfig {
   id: string;
   baseUrl: string;
+  /** How this provider spells reasoning settings (default: openrouter for openrouter.ai, else openai). */
+  dialect?: ProviderDialect;
   /** API key. Never logged; masked in traces. */
   apiKey?: string;
   /** Extra headers (e.g. OpenRouter's HTTP-Referer). */
@@ -135,7 +145,8 @@ export class LLMError extends Error {
       | 'empty'
       | 'refusal'
       | 'schema'
-      | 'replay_miss',
+      | 'replay_miss'
+      | 'abort',
     public readonly status?: number,
     public readonly body?: string,
   ) {

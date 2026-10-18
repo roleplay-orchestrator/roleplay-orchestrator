@@ -14,16 +14,17 @@
  * - tools  — agent tools, memory, state scribe and guard notes;
  * - prompt — the full messages sent with each call (long);
  * - reply  — the full raw answer of each call (long).
- * Presets: brief (turn, desk, canon, size, gm), debug (brief + plan, calls, net, tools), all, off.
+ * - format — the format keeper: the output elements the card requires, which the reply has, what was added (docs/research/format-keeper.md);
+ * Presets: brief (turn, desk, canon, size, gm, format), debug (brief + plan, calls, net, tools), all, off.
  */
 import type { Span, TraceEvent } from './trace.ts';
 
-export const CATEGORIES = ['turn', 'desk', 'canon', 'size', 'gm', 'plan', 'calls', 'net', 'tools', 'prompt', 'reply'] as const;
+export const CATEGORIES = ['turn', 'desk', 'canon', 'size', 'gm', 'format', 'plan', 'calls', 'net', 'tools', 'prompt', 'reply'] as const;
 export type Category = (typeof CATEGORIES)[number];
 const PRESETS: Record<string, Category[]> = {
   off: [],
-  brief: ['turn', 'desk', 'canon', 'size', 'gm'],
-  debug: ['turn', 'desk', 'canon', 'size', 'gm', 'plan', 'calls', 'net', 'tools'],
+  brief: ['turn', 'desk', 'canon', 'size', 'gm', 'format'],
+  debug: ['turn', 'desk', 'canon', 'size', 'gm', 'format', 'plan', 'calls', 'net', 'tools'],
   all: [...CATEGORIES],
 };
 
@@ -46,6 +47,7 @@ function callCategory(full: string): Category {
   if (role === 'desk') return 'desk';
   if (role === 'canon') return 'canon';
   if (role === 'sizer') return 'size';
+  if (role === 'format') return 'format';
   if (role === 'baseline' || role === 'compat' || role === 'gm' || role === 'writer' || role === 'guard-rewrite') return 'gm';
   if (role === 'character' || role === 'chronicler' || role === 'scribe' || role === 'guard') return 'tools';
   return 'calls';
@@ -70,6 +72,8 @@ export interface PrettyOptions {
   color?: boolean;
   /** Longest excerpt of the player's input and of quoted text (default 200). */
   width?: number;
+  /** Dollars left to spend (src/llm/budget.ts), shown at the end of each turn. */
+  budget?: () => { usd: number; scope: string } | undefined;
 }
 
 /** Renders trace events as lines of text; feed it events (live) or spans read back from a trace file. */
@@ -167,7 +171,7 @@ export class PrettyLog {
   }
 
   private colorOf(cat: Category): string {
-    return { turn: '1', desk: '36', canon: '33', size: '36', gm: '32', plan: '35', calls: '2', net: '31', tools: '34', prompt: '2', reply: '2' }[cat];
+    return { turn: '1', desk: '36', canon: '33', size: '36', gm: '32', format: '36', plan: '35', calls: '2', net: '31', tools: '34', prompt: '2', reply: '2' }[cat];
   }
 
   private noted(span: Span): void {
@@ -187,9 +191,14 @@ export class PrettyLog {
       }
       case 'turn.end': {
         const tok = `${k(Number(a.promptTokens ?? 0))}→${k(Number(a.completionTokens ?? 0))} tok`;
-        this.line(at, 'turn', this.c('1', `── ${a.turn ?? ''} done · ${a.calls} calls · ${tok} · ${usd(Number(a.costUsd ?? 0))} · ${secs(Number(a.latencyMs ?? 0))}${a.error ? ` · ERROR ${a.error}` : ''} ──`), col);
+        const left = this.o.budget?.();
+        const budget = left ? ` · left $${left.usd.toFixed(2)}${left.scope === 'key' ? ' on the key' : ''}` : '';
+        this.line(at, 'turn', this.c('1', `── ${a.turn ?? ''} done · ${a.calls} calls · ${tok} · ${usd(Number(a.costUsd ?? 0))}${budget} · ${secs(Number(a.latencyMs ?? 0))}${a.error ? ` · ERROR ${a.error}` : ''} ──`), col);
         return;
       }
+      case 'turn.aborted':
+        this.line(at, 'turn', this.c('33', `── ${a.turn ?? ''} aborted (client disconnected) ──`), col);
+        return;
       case 'desk': {
         const out = [`size ${a.size}${a.why ? ` — ${a.why}` : ''}${a.spoke === false ? ' · said nothing aloud' : ''}`];
         for (const x of (a.cut as string[] | undefined) ?? []) out.push(`cut (private): ${clip(x, w)}`);
@@ -219,6 +228,16 @@ export class PrettyLog {
       case 'canon.listeners':
         this.line(at, 'canon', `hear the player's thoughts: ${a.text ? clip(String(a.text), w) : 'nobody'}`, col);
         return;
+      case 'format.rules':
+        this.line(at, 'format', `the card requires: ${(a.elements as { name: string; when: string }[]).map((e) => `${e.name} (${e.when === 'every_reply' ? 'every reply' : 'on a condition'})`).join(', ') || 'nothing'}`, col);
+        return;
+      case 'format.check': {
+        const checks = a.checks as { name: string; count: number; ok?: boolean }[];
+        this.line(at, 'format', checks.map((c) => `${c.name} ${c.count}${c.ok === false ? ' ✗' : ''}`).join(' · '), col);
+        if ((a.added as string[] | undefined)?.length) this.more(`added: ${(a.added as string[]).join(' | ')}`);
+        if ((a.dropped as string[] | undefined)?.length) this.more(`not added: ${(a.dropped as string[]).join(' | ')}`);
+        return;
+      }
       case 'plan':
         this.line(at, 'plan', '(private, not shown to the player)', col);
         this.more(String(a.text));

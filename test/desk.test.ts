@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { locate, publicView, speechRanges } from '../src/engine/desk.ts';
+import { listenersText, locate, overhearText, publicView, readListeners, speechRanges, type Listener } from '../src/engine/desk.ts';
 
 const desk = (o: { private?: string[]; unseen?: string[]; spoke?: boolean }) => ({ size: 'medium' as const, why: '', spoke: o.spoke ?? true, private: o.private ?? [], unseen: o.unseen ?? [] });
 
@@ -62,3 +62,42 @@ describe('turn desk: the public version of a player turn', () => {
     expect(v.text).toBe(`*I touch the word 'Shinchon' on the blue cover.* "Is this mine?"`);
   });
 });
+
+describe('thought listeners (M1 v4)', () => {
+  it('reads a setup of any size paragraph by paragraph, once, and joins what each part says', async () => {
+    const chunks: string[] = [];
+    const read = async (c: string): Promise<Listener[]> => {
+      chunks.push(c);
+      if (c.includes('reads the thoughts')) return [{ name: 'Sariera', hears: 'all', how: 'reads minds within 20 m' }];
+      if (c.includes('voice')) return [{ name: 'the Voice', hears: 'addressed' }];
+      return [];
+    };
+    const cache = new Map<string, Listener[]>();
+    const card = ['A city of clerks.', 'Ficus senses moods at close range.', 'Sariera reads the thoughts of anyone near her.'].join('\n\n');
+    const a = await readListeners(card, read, cache, { chunkChars: 40 });
+    expect(a.listeners).toEqual([{ name: 'Sariera', hears: 'all', how: 'reads minds within 20 m' }]);
+    expect(chunks.length).toBe(a.read);
+    // A lorebook entry appears and the order changes: only the new paragraph is read; the old ones come from the cache.
+    const before = chunks.length;
+    const b = await readListeners(`A voice in his head answers him.\n\n${card}`, read, cache, { chunkChars: 40 });
+    expect(chunks.length).toBe(before + 1);
+    expect(listenersText(b)).toBe('- the Voice');
+    expect(overhearText(b)).toBe('Sariera (reads minds within 20 m)');
+    // The telepath belongs to the paragraph that names her, not to the clerks paragraph read in the same chunk.
+    const one = new Map<string, Listener[]>();
+    expect((await readListeners(card, read, one, { chunkChars: 1000 })).read).toBe(1);
+    expect((await readListeners('A city of clerks.', read, one)).listeners).toEqual([]);
+    expect((await readListeners('Sariera reads the thoughts of anyone near her.', read, one)).listeners.map((x) => x.name)).toEqual(['Sariera']);
+    // A failed read is not cached.
+    const c = await readListeners('Something new.', async () => Promise.reject(new Error('down')), cache);
+    expect(c.read).toBe(1);
+    expect(cache.size).toBe(4);
+  });
+
+  it('gives the cut thoughts back to a telepath in a block marked as theirs only', () => {
+    const turn = `"Hello." 'I guess 73 hours awake is my limit.' He rubbed his eyes.`;
+    const v = publicView(turn, desk({}), { player: 'Nao', mode: 'remove', overheard: 'Sariera (reads minds)' });
+    expect(v.text).toBe(`"Hello." He rubbed his eyes.\n\n[Unspoken — only Sariera (reads minds) can perceive this. Everyone else knows nothing of it unless told aloud: 'I guess 73 hours awake is my limit.']`);
+  });
+});
+

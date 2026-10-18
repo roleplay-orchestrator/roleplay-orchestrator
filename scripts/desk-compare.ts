@@ -86,7 +86,7 @@ const saved: { listeners: Record<string, string>; desk: Record<string, Desk | nu
 for (const scn of [...new Set(turns.map((t) => t.scenario))]) {
   if (saved.listeners[scn] !== undefined) continue;
   const s = scenarios.get(scn)!;
-  const prompt = prompts.render('gm.listeners', { player: playerOf(s).name, card: listenersCard(loadCardFile(s.world.card!), playerOf(s).name) }).text;
+  const prompt = prompts.render('gm.listeners', { player: playerOf(s).name, card: listenersCard(loadCardFile(s.world.card!), playerOf(s).name).slice(0, 12000) }).text;
   saved.listeners[scn] = listenersText((await llm.chatJSON(spec, { messages: [{ role: 'user', content: prompt }], params: role.params }, ListenersZ, { role: 'desk', schemaName: 'listeners' })).data);
 }
 await pool(turns.filter((t) => saved.desk[`${t.key}|${t.turn}`] === undefined), Number(o.parallel), async (t) => {

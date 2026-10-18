@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { Tracer } from '../src/trace/trace.ts';
 import { PrettyLog, parseShow } from '../src/trace/pretty.ts';
+import { BudgetWatch, budgetLine, openRouterBudget } from '../src/llm/budget.ts';
 
 describe('live log (docs/logging.md)', () => {
   it('parses presets and categories, with removals, and refuses unknown names', () => {
-    expect([...parseShow('brief')]).toEqual(['turn', 'desk', 'canon', 'size', 'gm']);
+    expect([...parseShow('brief')]).toEqual(['turn', 'desk', 'canon', 'size', 'gm', 'format']);
     expect([...parseShow('debug,-plan,prompt')].includes('plan')).toBe(false);
     expect(parseShow('debug,-plan,prompt').has('prompt')).toBe(true);
     expect(parseShow('off').size).toBe(0);
@@ -42,4 +43,30 @@ describe('live log (docs/logging.md)', () => {
     expect(out.join('')).toContain('judge:leak ← gemini');
     expect(out.join('')).toContain('attempt 1 failed (rate_limit 429): slow down — retrying');
   });
+
+  it('shows what is left on OpenRouter at the end of a turn: the last reading minus what was spent since', async () => {
+    const fake = (async (url: string) =>
+      new Response(JSON.stringify({ data: url.endsWith('/key') ? { limit: 28, limit_remaining: 3.65 } : { total_credits: 79.66, total_usage: 63.47 } }), { status: 200 })) as unknown as typeof fetch;
+    const r = await openRouterBudget('https://openrouter.ai/api/v1', 'sk', {}, fake);
+    expect(r).toMatchObject({ remaining: 3.65, scope: 'key', keyLimit: 28 });
+    expect(budgetLine(r)).toBe('$3.65 left (key limit $28; account $16)');
+    const down = (async () => new Response('no', { status: 401 })) as unknown as typeof fetch;
+    expect(await openRouterBudget('https://openrouter.ai/api/v1', undefined, {}, down)).toBeUndefined();
+
+    let reads = 0;
+    const watch = new BudgetWatch(async () => ({ remaining: reads++ === 0 ? 3.65 : 3.6, scope: 'key' as const }));
+    await watch.refresh();
+    const lines: string[] = [];
+    const t = new Tracer();
+    t.on(watch.listen);
+    t.on(new PrettyLog((x) => lines.push(x), { show: parseShow('brief'), budget: () => watch.left() }).listen);
+    const gm = t.start('llm', 'compat', { role: 'compat', model: 'glm' });
+    t.end(gm, { usage: { promptTokens: 100, completionTokens: 10 }, costUsd: 0.05 });
+    t.note('turn.end', { turn: '#1', calls: 1, promptTokens: 100, completionTokens: 10, costUsd: 0.05, latencyMs: 900 });
+    expect(lines.join('')).toContain('$0.050 · left $3.60 on the key · 0.9s');
+    // The turn's end asked for a fresh reading; it replaces the estimate.
+    await watch.refresh();
+    expect(watch.left()).toEqual({ usd: 3.6, scope: 'key' });
+  });
 });
+

@@ -17,7 +17,8 @@
     "serve": "tsx src/server/cli.ts",
     "play": "tsx src/session/cli.ts",
     "session": "tsx src/session/tool.ts",
-    "logs": "tsx src/trace/logs-cli.ts"
+    "logs": "tsx src/trace/logs-cli.ts",
+    "docs": "node scripts/docs.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",

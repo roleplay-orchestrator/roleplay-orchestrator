@@ -5,7 +5,8 @@
  * them; the decision is kept in a ledger, and the GM gets a short note after the input whenever the thing is in play.
  * The decision sees only the setting and the words actually heard, so it cannot pass on what nobody here could know.
  * The owner decides how it shows (12 Oct): the GM decides by itself and, when unsure, a short OOC footnote says what
- * was settled and how to change it; the player overrides with ((canon: …)) in a turn.
+ * was settled and how to change it; the player overrides with ((canon: …)) in a turn and forgets a thing with
+ * ((canon-drop: …)).
  */
 import { z } from 'zod';
 
@@ -63,14 +64,33 @@ export function spokenWith(text: string, term: string): string[] {
   return sentencesWith(text, term);
 }
 
-/** ((canon: …)) segments in a player's turn: the overrides, and the turn without them (what the story sees). */
-export function parseOverrides(text: string): { text: string; overrides: string[] } {
+/**
+ * The player's canon commands in a turn: ((canon: …)) points, ((canon-drop: …)) things to forget, and the turn without
+ * them (what the story sees).
+ */
+export function parseOverrides(text: string): { text: string; overrides: string[]; drops: string[] } {
   const overrides: string[] = [];
-  const rest = text.replace(/\(\(\s*canon\s*:\s*([\s\S]*?)\)\)/gi, (_, x: string) => {
-    overrides.push(x.trim());
+  const drops: string[] = [];
+  const rest = text.replace(/\(\(\s*canon(\s*-\s*drop)?\s*:\s*([\s\S]*?)\)\)/gi, (_, drop: string | undefined, x: string) => {
+    (drop ? drops : overrides).push(x.trim());
     return '';
   });
-  return { text: overrides.length ? rest.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim() : text, overrides };
+  return { text: overrides.length || drops.length ? rest.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim() : text, overrides, drops };
+}
+
+/**
+ * Whether a text names a term as a word ("trains" names "train"; "people" does not name "pe"). A Latin-script word may
+ * end in a plural or possessive; words of other scripts may take any ending (поезда, 기차를); scripts without spaces
+ * between words (Chinese, Japanese, Thai) are matched anywhere.
+ */
+export function mentions(text: string, term: string): boolean {
+  const t = norm(term);
+  if (!t) return false;
+  const x = norm(text);
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(t)) return x.includes(t);
+  const esc = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const end = /\p{Script=Latin}$/u.test(t) ? "(?:s|es|'s)?(?![\\p{L}\\p{N}])" : '';
+  return new RegExp(`(?<![\\p{L}\\p{N}])${esc}${end}`, 'u').test(x);
 }
 
 export class CanonLedger {
@@ -104,14 +124,14 @@ export class CanonLedger {
   hear(publicText: string): void {
     for (const r of this.rows) {
       const s = spokenWith(publicText, r.term);
-      if (s.length) r.heard = [...r.heard, ...s].slice(-3);
+      if (s.length) r.heard = [...new Set([...r.heard, ...s])].slice(-3);
     }
   }
 
   /** Rows about things in play: named in this turn or in the last passage (at most 4); things that exist need no note. */
   inPlay(texts: string[]): CanonRow[] {
-    const all = norm(texts.join('\n'));
-    return this.rows.filter((r) => r.status !== 'exists' && all.includes(norm(r.term))).slice(-4);
+    const all = texts.join('\n');
+    return this.rows.filter((r) => r.status !== 'exists' && mentions(all, r.term)).slice(-4);
   }
 
   /** What the settled rows look like to the decider for the next things. */
@@ -140,7 +160,7 @@ export function canonNote(rows: CanonRow[], player: string): string {
 export function canonFootnote(rows: CanonRow[]): string {
   const unsure = rows.filter((r) => r.confidence === 'low');
   if (!unsure.length) return '';
-  return `((Canon settled for this story: ${unsure.map((r) => `${r.term} — ${r.fact.replace(/[.!?…]+$/, '')}`).join('; ')}. To change it, write ((canon: …)).))`;
+  return `((Canon settled for this story: ${unsure.map((r) => `${r.term} — ${r.fact.replace(/[.!?…]+$/, '')}`).join('; ')}. To change it, write ((canon: …)); to forget it, ((canon-drop: …)).))`;
 }
 
 /** A reply without the canon footnote (it is for the player only; the GM never reads it back). */

@@ -78,6 +78,20 @@ describe('config', () => {
     expect(() => c.model('nonsense')).toThrow(ConfigError);
   });
 
+  it('routes <prefix>/<model> and openai-compat/<model>/<provider>; a prefix may not shadow an OpenRouter vendor', () => {
+    const providers = { or: { baseUrl: 'https://openrouter.ai/api/v1' }, studio: { baseUrl: 'http://g', prefix: 'aistudio' }, local: { baseUrl: 'http://l' } };
+    const c = Config.load({ noFiles: true, env: {}, overrides: { defaultProvider: 'or', providers } });
+    expect(c.model('aistudio/gemini-3.8-flash')).toMatchObject({ provider: 'studio', model: 'gemini-3.8-flash' });
+    expect(c.model('google/gemini-3.8-flash')).toMatchObject({ provider: 'or', model: 'google/gemini-3.8-flash' });
+    // The model id may itself hold slashes; the provider is the last part.
+    expect(c.model('openai-compat/org/model-7b/local')).toMatchObject({ provider: 'local', model: 'org/model-7b' });
+    expect(() => c.model('openai-compat/model-7b/nowhere')).toThrow(/openai-compat\/<model>\/<provider>/);
+    const load = (extra: Record<string, unknown>) => () => Config.load({ noFiles: true, env: {}, overrides: { providers: { ...providers, ...extra } } });
+    expect(load({ g: { baseUrl: 'http://g', prefix: 'google' } })).toThrow(/collides with a vendor of OpenRouter/);
+    expect(load({ g: { baseUrl: 'http://g', prefix: 'openai-compat' } })).toThrow(/collides with the openai-compat/);
+    expect(load({ g: { baseUrl: 'http://g', prefix: 'aistudio' } })).toThrow(/used by two providers/);
+  });
+
   it('refuses inline api keys and secret-looking values', () => {
     const fake = 'sk-' + 'a'.repeat(30);
     const dir = tmp({ 'ro.config.yaml': `providers:\n  openrouter:\n    baseUrl: https://openrouter.ai/api/v1\n    apiKey: ${fake}\n` });
@@ -97,7 +111,7 @@ describe('config', () => {
     expect(() => Config.load({ dir: dir2, env: {} })).toThrow(/unknown model "nope"/);
   });
 
-  it('loads the repository ro.config.yaml', () => {
+  it('loads the repository ro.config.default.yaml', () => {
     const c = Config.load({ dir: process.cwd(), env: {} });
     expect(c.role('judge').fallbacks.length).toBeGreaterThan(0);
     expect(c.prices().get('free/glm-4.7')).toEqual({ input: 0, output: 0 });

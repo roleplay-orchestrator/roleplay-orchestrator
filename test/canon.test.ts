@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { Config } from '../src/config/config.ts';
 import { BaselineEngine } from '../src/engine/baseline.ts';
-import { CanonLedger, canonFootnote, canonNote, parseOverrides, type CanonRow } from '../src/engine/canon.ts';
+import { CanonLedger, canonFootnote, canonNote, mentions, parseOverrides, type CanonRow } from '../src/engine/canon.ts';
 import { LLMClient } from '../src/llm/client.ts';
 import { PromptLibrary } from '../src/prompts/library.ts';
 import { loadScenarios } from '../src/bench/scenario.ts';
@@ -17,7 +17,20 @@ describe('first-contact canon (M2)', () => {
     const o = parseOverrides('"Is there a station?" ((canon: trains exist only in the capital)) He waits.');
     expect(o.overrides).toEqual(['trains exist only in the capital']);
     expect(o.text).toBe('"Is there a station?" He waits.');
-    expect(parseOverrides('No override here.')).toEqual({ text: 'No override here.', overrides: [] });
+    expect(parseOverrides('No override here.')).toEqual({ text: 'No override here.', overrides: [], drops: [] });
+    expect(parseOverrides('"Fine." ((canon-drop: kettle)) ((Canon - drop: 24/7))')).toEqual({ text: '"Fine."', overrides: [], drops: ['kettle', '24/7'] });
+  });
+
+  it('knows when a text names a thing: endings yes, other words no, any script', () => {
+    expect(mentions('Trains run at dawn', 'train')).toBe(true);
+    expect(mentions('training day', 'train')).toBe(false);
+    expect(mentions('people here', 'pe')).toBe(false);
+    expect(mentions('the PE teacher', 'pe')).toBe(true);
+    expect(mentions('image boards were popular', 'image board')).toBe(true);
+    expect(mentions('сели на поезда', 'поезд')).toBe(true);
+    expect(mentions('опоздал на поезд', 'поезд')).toBe(true);
+    expect(mentions('기차를 탔다', '기차')).toBe(true);
+    expect(mentions('電車に乗った', '電車')).toBe(true);
   });
 
   it('settles each thing once, collects what was heard, and notes only things in play, never the keep-out words', () => {
@@ -35,7 +48,7 @@ describe('first-contact canon (M2)', () => {
     expect(note).toContain('a long line of wagons');
     expect(note).not.toMatch(/rails|engine/);
     expect(canonFootnote([row({ confidence: 'high' })])).toBe('');
-    expect(canonFootnote([row({ confidence: 'low' })])).toMatch(/^\(\(Canon settled for this story: train — .*\(\(canon: …\)\)\.\)\)$/);
+    expect(canonFootnote([row({ confidence: 'low' })])).toMatch(/^\(\(Canon settled for this story: train — .*\(\(canon: …\)\); to forget it, \(\(canon-drop: …\)\)\.\)\)$/);
   });
 });
 

@@ -1,7 +1,8 @@
 /**
  * Configuration: providers, model catalog, roles, prices (FR-P1, FR-A3, FR-P3).
  *
- * Layers, later wins: built-in defaults ← ro.config.yaml ← ro.config.local.yaml ← $RO_CONFIG ← overrides (CLI).
+ * Layers, later wins: built-in defaults ← ro.config.default.yaml (in git) ← ro.config.yaml (the player's, gitignored)
+ *   ← ro.config.local.yaml ← $RO_CONFIG ← overrides (CLI).
  * Objects merge recursively, arrays replace.
  *
  * Secrets never live in config files: string values may reference the environment as ${VAR} or
@@ -26,6 +27,8 @@ const SamplingZ = z
     frequency_penalty: z.number().min(-2).max(2).optional(),
     seed: z.number().int().optional(),
     stop: z.array(z.string()).optional(),
+    /** Reasoning effort, translated per provider dialect (src/llm/client.ts). */
+    reasoning: z.enum(['off', 'minimal', 'low', 'medium', 'high']).optional(),
     extra: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
@@ -43,6 +46,13 @@ const ProviderZ = z
     reportsCost: z.boolean().optional(),
     /** Extra body fields sent with every request to this provider. */
     extraBody: z.record(z.string(), z.unknown()).optional(),
+    /** How the provider spells reasoning settings: openrouter, openai, gemini, deepseek (default from baseUrl). */
+    dialect: z.enum(['openrouter', 'openai', 'gemini', 'deepseek']).optional(),
+    /**
+     * Model references "<prefix>/<model>" go to this provider (aistudio/gemini-3.8-flash). A prefix must not be an
+     * OpenRouter vendor (google, deepseek, openai…), or "google/…" ids could no longer reach OpenRouter.
+     */
+    prefix: z.string().regex(/^[a-z0-9][a-z0-9-]*$/).optional(),
   })
   .strict();
 
@@ -51,9 +61,12 @@ const ModelZ = z
     provider: z.string(),
     model: z.string(),
     structured: z.enum(['json_schema', 'json_object', 'prompt']).optional(),
+    /** Ignored; kept so older configs still load (the client manages the context in compat play). */
     contextWindow: z.number().int().positive().optional(),
-    /** Body fields sent with every request to this model (reasoning switches, provider routing). */
+    /** Body fields sent with every request to this model (provider routing and the like). */
     extraBody: z.record(z.string(), z.unknown()).optional(),
+    /** Reasoning of a named variant (e.g. "-nr" = off); a role's or a request's own setting wins. */
+    reasoning: z.enum(['off', 'minimal', 'low', 'medium', 'high']).optional(),
     note: z.string().optional(),
   })
   .strict();
@@ -71,6 +84,8 @@ const RoleZ = z
     refusal: z.enum(['fallback', 'error', 'ignore']).optional(),
     maxAttempts: z.number().int().positive().optional(),
     repairs: z.number().int().min(0).max(5).optional(),
+    /** Compat: parameters that win over the ones the client sends (by default the client's own settings are used). */
+    forceParams: SamplingZ.optional(),
   })
   .strict();
 
@@ -94,6 +109,17 @@ export const ConfigZ = z
   .strict();
 
 export type ConfigData = z.infer<typeof ConfigZ>;
+
+/** Prefix of "openai-compat/<model>/<provider>" references. */
+export const OPENAI_COMPAT = 'openai-compat';
+
+/**
+ * Vendors of OpenRouter model ids (snapshot of openrouter.ai/api/v1/models, October 2026): a provider prefix equal to
+ * one of them would take "google/…" or "deepseek/…" ids away from OpenRouter. Vendors of the catalogue are checked too.
+ */
+export const OPENROUTER_VENDORS = (
+  'aion-labs amazon anthracite-org anthropic apodex arcee-ai bytedance bytedance-seed cognitivecomputations cohere deepseek dots-studio fireworks google gryphe ibm-granite inception inclusionai inference-net liquid mancer meituan meta meta-llama microsoft minimax mistralai moonshotai morph nex-agi nousresearch nvidia openai openrouter perceptron perplexity poolside prism-ml qwen rekaai relace sakana sao10k stepfun tencent thedrummer thinkingmachines typesafe unbiased undi95 upstage writer x-ai xiaomi z-ai'
+).split(' ');
 export type RoleConfig = z.infer<typeof RoleZ>;
 
 /** Built-in defaults: work out of the box with a local ClawRouter (npx @blockrun/clawrouter). */
@@ -138,6 +164,7 @@ export interface ResolvedRole {
   refusal: 'fallback' | 'error' | 'ignore';
   maxAttempts?: number;
   repairs?: number;
+  forceParams?: SamplingParams;
 }
 
 export interface LoadOptions {
@@ -247,6 +274,13 @@ export class Config {
       if (role.model) this.model(role.model, `roles.${name}.model`);
       for (const f of role.fallbacks ?? []) this.model(f, `roles.${name}.fallbacks`);
     }
+    // A provider prefix that is also a vendor of OpenRouter ids in the catalogue would hide those ids.
+    const vendors = new Set([...OPENROUTER_VENDORS, ...Object.values(data.models).map((m) => m.model.split('/')[0]!.replace(/^~/, ''))]);
+    for (const [id, p] of Object.entries(data.providers)) {
+      if (!p.prefix) continue;
+      if (p.prefix === OPENAI_COMPAT || vendors.has(p.prefix)) throw new ConfigError(`providers.${id}.prefix "${p.prefix}" collides with ${p.prefix === OPENAI_COMPAT ? 'the openai-compat/ form' : 'a vendor of OpenRouter model ids'}; pick another (e.g. ${p.prefix}-api)`);
+      if (Object.entries(data.providers).some(([other, q]) => other !== id && q.prefix === p.prefix)) throw new ConfigError(`providers.${id}.prefix "${p.prefix}" is used by two providers`);
+    }
     for (const [alias, m] of Object.entries(data.models)) {
       if (!data.providers[m.provider]) throw new ConfigError(`models.${alias}: unknown provider "${m.provider}"`);
     }
@@ -260,7 +294,8 @@ export class Config {
     const sources: string[] = [];
     checkNoInlineSecrets(DEFAULT_CONFIG, 'defaults');
     let merged: unknown = DEFAULT_CONFIG;
-    const files = opts.noFiles ? [] : [join(dir, 'ro.config.yaml'), join(dir, 'ro.config.local.yaml')];
+    // The repository's defaults, then the player's own file (gitignored), then a local one (kept for older setups).
+    const files = opts.noFiles ? [] : [join(dir, 'ro.config.default.yaml'), join(dir, 'ro.config.yaml'), join(dir, 'ro.config.local.yaml')];
     if (!opts.noFiles && env.RO_CONFIG) files.push(...env.RO_CONFIG.split(',').filter(Boolean));
     files.push(...(opts.files ?? []));
     for (const f of files) {
@@ -315,17 +350,34 @@ export class Config {
     return found ? found[0] : spec.model.replace(/[^A-Za-z0-9._-]+/g, '_');
   }
 
-  /** Model reference → spec. Accepts an alias, "provider:model", or a bare model id (default provider). */
+  /**
+   * Model reference → spec. Accepts an alias, "provider:model", "<prefix>/<model>" for a provider with a prefix
+   * (aistudio/gemini-3.8-flash), "openai-compat/<model>/<provider>" for any configured OpenAI-compatible provider, or
+   * a bare vendor/model id (the default provider, OpenRouter).
+   */
   model(ref: string, where = 'model'): ModelSpec {
     const alias = this.data.models[ref];
-    if (alias) return { provider: alias.provider, model: alias.model, structured: alias.structured, contextWindow: alias.contextWindow, extraBody: alias.extraBody };
+    if (alias) return { provider: alias.provider, model: alias.model, structured: alias.structured, extraBody: alias.extraBody, reasoning: alias.reasoning };
     const byId = Object.values(this.data.models).find((m) => m.model === ref);
-    if (byId) return { provider: byId.provider, model: byId.model, structured: byId.structured, contextWindow: byId.contextWindow, extraBody: byId.extraBody };
+    if (byId) return { provider: byId.provider, model: byId.model, structured: byId.structured, extraBody: byId.extraBody, reasoning: byId.reasoning };
     const colon = ref.indexOf(':');
     if (colon > 0 && this.data.providers[ref.slice(0, colon)]) {
       return { provider: ref.slice(0, colon), model: ref.slice(colon + 1), structured: 'prompt' };
     }
-    if (ref.includes('/')) return { provider: this.data.defaultProvider, model: ref, structured: 'prompt' };
+    const slash = ref.indexOf('/');
+    if (slash > 0) {
+      const head = ref.slice(0, slash);
+      const prefixed = Object.entries(this.data.providers).find(([, p]) => p.prefix === head);
+      if (prefixed) return { provider: prefixed[0], model: ref.slice(slash + 1), structured: 'prompt' };
+      if (head === OPENAI_COMPAT) {
+        const rest = ref.slice(slash + 1);
+        const cut = rest.lastIndexOf('/');
+        const provider = cut > 0 ? rest.slice(cut + 1) : '';
+        if (!this.data.providers[provider]) throw new ConfigError(`${where}: "${ref}" — use openai-compat/<model>/<provider> with a provider from the config's providers (${Object.keys(this.data.providers).join(', ')})`);
+        return { provider, model: rest.slice(0, cut), structured: 'prompt' };
+      }
+      return { provider: this.data.defaultProvider, model: ref, structured: 'prompt' };
+    }
     throw new ConfigError(`${where}: unknown model "${ref}" (not an alias in models, not provider:model)`);
   }
 
@@ -357,6 +409,7 @@ export class Config {
       refusal: pick('refusal') ?? 'fallback',
       maxAttempts: pick('maxAttempts'),
       repairs: pick('repairs'),
+      forceParams: pick('forceParams'),
     };
   }
 
@@ -372,6 +425,7 @@ export class Config {
       queueDir: p.queueDir,
       reportsCost: p.reportsCost,
       extraBody: p.extraBody,
+      dialect: p.dialect ?? (/openrouter\.ai/.test(p.baseUrl) ? 'openrouter' : 'openai'),
     }));
   }
 

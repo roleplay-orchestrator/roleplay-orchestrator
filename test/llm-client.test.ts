@@ -100,6 +100,15 @@ describe('LLM client', () => {
     expect(ok.content).toMatch(/^I'm sorry/);
   });
 
+  it('a model the provider does not know is refused, never answered by a fallback model', async () => {
+    const client = await setup((req) =>
+      req.body.model === 'model-a' ? { kind: 'http-error', status: 400, body: '{"error":{"message":"model-a is not a valid model ID","code":400}}' } : { kind: 'json', content: 'B answers.' },
+    );
+    await expect(client.chat(A, { messages: msg }, { fallbacks: [B], role: 'compat' })).rejects.toThrow(/not a valid model ID/);
+    await expect(client.chatJSON(A, { messages: msg }, z.object({ x: z.number() }), { fallbacks: [B] })).rejects.toThrow(/not a valid model ID/);
+    expect(fake!.requests.map((r) => r.body.model)).toEqual(['model-a', 'model-a']);
+  });
+
   it('HTTP 400 with a content-policy body is a refusal, other 4xx are client errors', async () => {
     const client = await setup((_r, n) =>
       n === 1 ? { kind: 'http-error', status: 400, body: '{"error":{"code":"content_policy_violation"}}' } : { kind: 'http-error', status: 401, body: 'no' },
@@ -157,5 +166,25 @@ describe('LLM client', () => {
   it('LLMError retryable kinds', () => {
     expect(new LLMError('x', 'rate_limit').retryable).toBe(true);
     expect(new LLMError('x', 'refusal').retryable).toBe(false);
+  });
+});
+
+describe('reasoning settings per provider dialect', () => {
+  it('spells the same level the way each provider expects', async () => {
+    const { reasoningBody } = await import('../src/llm/client.ts');
+    expect(reasoningBody('low', 'openrouter')).toEqual({ reasoning: { effort: 'low' } });
+    expect(reasoningBody('off', 'openrouter')).toEqual({ reasoning: { enabled: false } });
+    expect(reasoningBody('off', 'gemini')).toEqual({ reasoning_effort: 'none' });
+    expect(reasoningBody('high', 'openai')).toEqual({ reasoning_effort: 'high' });
+    expect(reasoningBody('low', 'deepseek')).toEqual({});
+  });
+
+  it('a role level goes into the body; the request’s own fields win', async () => {
+    const client = await setup(() => ({ kind: 'json', content: 'ok' }));
+    await client.chat({ ...A, reasoning: 'off' }, { messages: msg, params: { reasoning: 'low' } });
+    expect(fake!.requests[0]!.body.reasoning_effort).toBe('low');
+    await client.chat(A, { messages: msg, params: { reasoning: 'low', extra: { reasoning_effort: 'high' } } });
+    expect(fake!.requests[1]!.body.reasoning_effort).toBe('high');
+    expect(fake!.requests[1]!.body.reasoning).toBeUndefined();
   });
 });
