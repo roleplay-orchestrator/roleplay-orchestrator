@@ -15,5 +15,5 @@
     "noEmit": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src", "proto", "test"]
+  "include": ["src", "proto", "test", "plugin"]
 }

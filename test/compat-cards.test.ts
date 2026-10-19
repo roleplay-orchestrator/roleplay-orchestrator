@@ -150,3 +150,17 @@ describe('compat server with a card', () => {
     expect(content).toBe('She blinked. <img src="Sariera_Sleepy">');
   });
 });
+
+describe('what the player is told when the provider says no', () => {
+  it('tells a key problem from a network block, moderation and an empty key', async () => {
+    const { upstreamError } = await import('../src/server/compat.ts');
+    const { LLMError } = await import('../src/llm/types.ts');
+    const err = (status: number, body: string) => new LLMError(`HTTP ${status}: ${body}`, 'client', status);
+    expect(upstreamError(err(401, '{"error":{"message":"No cookie auth credentials found","code":401}}')).message).toMatch(/refused the key.*OPENROUTER_API_KEY/);
+    const blocked = upstreamError(err(403, '{ "success": false, "error": "Access denied by security policy." }'));
+    expect(blocked.message).toMatch(/blocked before it reached the model.*not from your key/);
+    expect(blocked.status).toBe(502);
+    expect(upstreamError(err(403, '{"error":{"message":"Your input was flagged by moderation"}}')).status).toBe(422);
+    expect(upstreamError(err(402, '{"error":{"message":"Insufficient credits"}}'))).toMatchObject({ status: 402, type: 'insufficient_quota' });
+  });
+});

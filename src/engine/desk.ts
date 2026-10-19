@@ -7,7 +7,7 @@
  * double-style quotes are speech; everything else follows the desk's labels.
  */
 import { z } from 'zod';
-import { substituteMacros } from '../cards/assemble.ts';
+import { substituteMacros } from '../cards/macros.ts';
 import { readByParagraph } from './paragraphs.ts';
 import type { RPCard } from '../cards/types.ts';
 

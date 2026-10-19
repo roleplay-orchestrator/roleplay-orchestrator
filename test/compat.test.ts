@@ -250,6 +250,24 @@ describe('compatibility server', () => {
     expect(sent.at(-1)!.content).not.toContain('Sizes of a passage');
   });
 
+  it('--gm-text off: the preset is the only GM text; the size note still follows the input', async () => {
+    fake = new FakeLLM((req) => {
+      const last = req.body.messages.at(-1).content as string;
+      if (/decide how long the game master's next reply/.test(last)) return { kind: 'json', content: JSON.stringify({ size: 'short', why: 'a question' }) };
+      return { kind: 'json', content: '"Aniel."' };
+    });
+    const url = await fake.start();
+    const config = Config.load({ noFiles: true, env: {}, overrides: { providers: { claw: { baseUrl: url } } } });
+    const compat = new CompatServer({ config, llm: new LLMClient(config.providers()), prompts, defaultModel: 'claw:test-model', gmText: 'off', style: ['plain'], sizer: { short: 'under 80 words', medium: '150-200 words', long: 'up to 400 words' } });
+    server = await compat.listen(0);
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+    await chat(base, { messages: [...frontendChat, { role: 'system', content: 'Post-history note.' }] });
+    const sent = fake!.requests[1]!.body.messages as { role: string; content: string }[];
+    expect(sent.map((m) => m.content).join('\n')).not.toContain('[How to run this roleplay]');
+    expect(sent.at(-1)!.content).toBe('Post-history note.');
+    expect(sent.filter((m) => m.role === 'user').at(-1)!.content).toBe('"Where am I?"\n\n[Length of this reply: short — under 80 words.]');
+  });
+
   it('shows the GM reasoning and plan as reasoning_content (stream and not), never in the answer', async () => {
     const base = await start((stream) =>
       stream

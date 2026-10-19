@@ -155,6 +155,42 @@ export function referencedInputs(body: string, hb: typeof Handlebars = Handlebar
   return names;
 }
 
+const COMPILE_OPTIONS = { noEscape: true, strict: true, knownHelpers: KNOWN_HELPERS, knownHelpersOnly: true };
+
+const bodyHash = (body: string) => createHash('sha256').update(body).digest('hex').slice(0, 12);
+
+/** Load-time checks: declared inputs only; precompiling surfaces syntax errors and unknown helpers (compile() is lazy). */
+function checkTemplate(meta: TemplateMeta, body: string, source: string, hb: typeof Handlebars): string {
+  let used: Set<string>;
+  try {
+    used = referencedInputs(body, hb);
+  } catch (e) {
+    throw new TemplateError(`${source}: ${(e as Error).message}`);
+  }
+  const declared = new Set(meta.inputs);
+  const unknown = [...used].filter((n) => !declared.has(n));
+  if (unknown.length) throw new TemplateError(`${source}: uses undeclared input(s) ${unknown.join(', ')} (declared: ${meta.inputs.join(', ') || 'none'})`);
+  try {
+    return hb.precompile(body, COMPILE_OPTIONS) as unknown as string;
+  } catch (e) {
+    throw new TemplateError(`${source}: ${(e as Error).message}`);
+  }
+}
+
+/** A template checked and compiled ahead of time; `spec` is the object Handlebars' precompiler writes as JS source. */
+export interface PrecompiledTemplate {
+  meta: TemplateMeta;
+  body: string;
+  hash: string;
+  source: string;
+  spec: unknown;
+}
+
+/** Checks a template and returns its precompiled spec as JS source (for a bundle that may not generate code at run time). */
+export function precompileTemplate(meta: TemplateMeta, body: string, source: string): { specSource: string; hash: string } {
+  return { specSource: checkTemplate(meta, body, source, createInstance()), hash: bodyHash(body) };
+}
+
 export class PromptLibrary {
   private readonly templates = new Map<string, Compiled>();
   private readonly hb = createInstance();
@@ -176,9 +212,29 @@ export class PromptLibrary {
   /** Adds a template from text (front matter + body). */
   add(text: string, source = '<inline>'): TemplateMeta {
     const { meta, body } = parseTemplateFile(text, source);
-    if (this.templates.has(meta.id)) throw new TemplateError(`${source}: duplicate template id "${meta.id}" (also in ${this.templates.get(meta.id)!.source})`);
+    return this.addTemplate(meta, body, source);
+  }
+
+  /** Adds a template already split into front matter and body. */
+  addTemplate(meta: TemplateMeta, body: string, source = '<inline>'): TemplateMeta {
+    this.ensureNew(meta.id, source);
     this.templates.set(meta.id, this.compile(meta, body, source, false));
     return meta;
+  }
+
+  /**
+   * Adds a template compiled at build time by precompileTemplate (the RisuAI plugin): no YAML and no code generation at
+   * run time, which RisuAI's plugin sandbox forbids (its CSP has no 'unsafe-eval'). The checks ran when it was compiled.
+   */
+  addPrecompiled(t: PrecompiledTemplate): TemplateMeta {
+    this.ensureNew(t.meta.id, t.source);
+    const fn = this.hb.template(t.spec as Parameters<typeof Handlebars.template>[0]);
+    this.templates.set(t.meta.id, { meta: t.meta, body: t.body, hash: t.hash, source: t.source, fn, overridden: false });
+    return t.meta;
+  }
+
+  private ensureNew(id: string, source: string): void {
+    if (this.templates.has(id)) throw new TemplateError(`${source}: duplicate template id "${id}" (also in ${this.templates.get(id)!.source})`);
   }
 
   /** Replaces a template body (world override). Same inputs, same checks; the version is kept with "+override". */
@@ -189,25 +245,9 @@ export class PromptLibrary {
   }
 
   private compile(meta: TemplateMeta, body: string, source: string, overridden: boolean): Compiled {
-    let used: Set<string>;
-    try {
-      used = referencedInputs(body, this.hb);
-    } catch (e) {
-      throw new TemplateError(`${source}: ${(e as Error).message}`);
-    }
-    const declared = new Set(meta.inputs);
-    const unknown = [...used].filter((n) => !declared.has(n));
-    if (unknown.length) throw new TemplateError(`${source}: uses undeclared input(s) ${unknown.join(', ')} (declared: ${meta.inputs.join(', ') || 'none'})`);
-    const options = { noEscape: true, strict: true, knownHelpers: KNOWN_HELPERS, knownHelpersOnly: true };
-    try {
-      // Precompiling surfaces syntax errors and unknown helpers at load time (compile() is lazy).
-      this.hb.precompile(body, options);
-    } catch (e) {
-      throw new TemplateError(`${source}: ${(e as Error).message}`);
-    }
-    const fn = this.hb.compile(body, options);
-    const hash = createHash('sha256').update(body).digest('hex').slice(0, 12);
-    return { meta, body, hash, source, fn, overridden };
+    checkTemplate(meta, body, source, this.hb);
+    const fn = this.hb.compile(body, COMPILE_OPTIONS);
+    return { meta, body, hash: bodyHash(body), source, fn, overridden };
   }
 
   has(id: string): boolean {

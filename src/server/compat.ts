@@ -104,6 +104,11 @@ export interface CompatOptions {
   formatStream?: 'append' | 'hold';
   /** Trace of every answer: model calls and notes (the live log listens to it; docs/logging.md). */
   tracer?: Tracer;
+  /**
+   * The GM instructions and style brief: 'full' (default) adds them to every request; 'off' leaves the GM text to the
+   * client's preset (RP CORE, Memorandum…) and keeps only the per-turn notes (size, canon) and the format reminder.
+   */
+  gmText?: 'full' | 'off';
 }
 
 /** Request fields the server handles itself and never passes to the model call. */
@@ -134,7 +139,7 @@ const RequestZ = z
     stop: z.union([z.string(), z.array(z.string())]).optional(),
   })
   .passthrough();
-type CompatRequest = z.infer<typeof RequestZ>;
+export type CompatRequest = z.infer<typeof RequestZ>;
 
 /** Text of a message (string or content parts). */
 function textOf(m: z.infer<typeof MessageZ>): string {
@@ -225,13 +230,16 @@ export class CompatServer {
     this.listenerCache = new FileCache(cache('listeners'));
     this.formatCache = new FileCache(cache('format'));
     const style = o.style ?? ['size', 'plain'];
-    this.instructions = [
-      o.prompts.render('compat.gm', { promises: o.promises !== false, sizes: style.includes('size') }).text,
-      ...style.map((id) => o.prompts.render(`style.${id}`, { player: "the user's character" }).text),
-    ].join('\n\n');
+    this.instructions =
+      o.gmText === 'off'
+        ? ''
+        : [
+            o.prompts.render('compat.gm', { promises: o.promises !== false, sizes: style.includes('size') }).text,
+            ...style.map((id) => o.prompts.render(`style.${id}`, { player: "the user's character" }).text),
+          ].join('\n\n');
   }
 
-  /** The chat as the model receives it: plans removed from earlier answers, GM instructions added. */
+  /** The chat as the model receives it: plans removed from earlier answers, GM instructions added (unless --gm-text off). */
   messagesFor(req: CompatRequest, heard?: Map<number, string>): ChatMessage[] {
     const msgs: ChatMessage[] = req.messages
       .map((m, i) => ({ m, i }))
@@ -243,6 +251,7 @@ export class CompatServer {
         // with M1 on, a player's message is what people in the scene could perceive of it.
         return { role, content: role === 'assistant' ? cleanAnswer(content) : role === 'user' ? (heard?.get(i) ?? parseOverrides(content).text) : content };
       });
+    if (!this.instructions) return msgs;
     if (this.o.position === 'system') {
       const i = msgs.findIndex((m) => m.role === 'system');
       if (i >= 0) msgs[i] = { role: 'system', content: `${msgs[i]!.content}\n\n${this.instructions}` };
@@ -1079,6 +1088,18 @@ export class UnknownModelError extends Error {}
 /** What the frontend sees when the model call fails; a missing or wrong provider key says how to fix it. */
 export function upstreamError(e: unknown): { status: number; message: string; type: string } {
   const err = e as Error;
+  // A 403 that is not the provider's own JSON error was stopped on the way (the owner's play: "Access denied by
+  // security policy" from a network filter, for every model at once): not a key problem.
+  if (e instanceof LLMError && e.status === 403 && /security policy|access denied|forbidden|cloudflare|<html/i.test(err.message) && !/key|credential|auth/i.test(err.message))
+    return {
+      status: 502,
+      type: 'upstream_error',
+      message: `The request was blocked before it reached the model (${err.message.slice(0, 160)}). This comes from a network filter, VPN, proxy or firewall between this computer and the provider, not from your key: try again, or check the network.`,
+    };
+  if (e instanceof LLMError && e.status === 403 && /flagged|moderation/i.test(err.message))
+    return { status: 422, type: 'upstream_error', message: `The provider's moderation refused this request (${err.message.slice(0, 160)}). Try another model.` };
+  if (e instanceof LLMError && e.status === 402)
+    return { status: 402, type: 'insufficient_quota', message: `The provider says there is no money left on the key (${err.message.slice(0, 160)}). Top up, or raise the key's limit (openrouter.ai/settings/keys).` };
   if (e instanceof LLMError && (e.status === 401 || e.status === 403))
     return {
       status: 401,

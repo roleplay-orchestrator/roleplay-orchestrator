@@ -18,7 +18,8 @@
     "play": "tsx src/session/cli.ts",
     "session": "tsx src/session/tool.ts",
     "logs": "tsx src/trace/logs-cli.ts",
-    "docs": "node scripts/docs.mjs"
+    "docs": "node scripts/docs.mjs",
+    "plugin": "tsx plugin/build.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",

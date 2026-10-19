@@ -11,6 +11,7 @@ data/
 !docs/research/data/
 coverage/
 dist/
+!plugin/dist/
 .DS_Store
 *.tmp
 # runs/ is tracked on purpose: it holds the archived prototype runs (see runs/README.md).

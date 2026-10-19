@@ -11,6 +11,9 @@ import { countMessageTokens, countTokens } from '../llm/cost.ts';
 import type { ChatMessage } from '../llm/types.ts';
 import { activateLorebook, type ActivationOptions, type ActivationResult } from './lorebook.ts';
 import type { RPCard } from './types.ts';
+import { substituteMacros } from './macros.ts';
+
+export { substituteMacros };
 
 export type Section = 'main' | 'description' | 'personaPrompt' | 'chats' | 'lastChat' | 'jailbreak' | 'lorebook' | 'globalNote' | 'authorNote';
 
@@ -45,11 +48,6 @@ export interface AssembledPrompt {
 }
 
 /** {{char}}, {{bot}}, {{user}} and the legacy <BOT>/<USER> placeholders. */
-export function substituteMacros(text: string, vars: { char: string; user: string }): string {
-  return text
-    .replace(/\{\{\s*(char|bot)\s*\}\}|<BOT>/gi, vars.char)
-    .replace(/\{\{\s*user\s*\}\}|<USER>/gi, vars.user);
-}
 
 /** Card description block as Risu builds it. */
 export function descriptionBlock(card: RPCard): string {

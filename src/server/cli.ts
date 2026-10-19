@@ -2,7 +2,7 @@
  * Starts the compatibility server (src/server/compat.ts).
  *
  *   npm run serve -- [--port 8787] [--host 127.0.0.1] [--model luna] [--style plain] [--position end|system]
- *                    [--no-sizer] [--sizer-model luna] [--no-promises] [--key <shared secret>] [--log data/compat/turns.jsonl]
+ *                    [--gm-text full|off] [--no-sizer] [--sizer-model luna] [--no-promises] [--key <shared secret>] [--log data/compat/turns.jsonl]
  *                    [--canon off|auto|footnote] [--canon-model luna] [--chats data/compat/chats] [--cards data/compat/cards]
  *                    [--no-card-match] [--cache data/compat/cache] [--tui] [--heard] [--desk-model luna] [--thoughts]
  *                    [--display-details brief|full|off|<categories>] [--display-details-format plain|markdown|html]
@@ -26,6 +26,9 @@
  * adds missing ones after it without changing the reply's words, 'both' does both. While streaming, repair can only
  * add what goes after the reply unless --format-stream hold keeps the reply back until it is repaired. RO_COMPAT_FORMAT.
  *
+ * --gm-text off: no GM instructions or style brief of ours; the client's preset (RP CORE, Memorandum…) is the GM text,
+ * and the server adds only the per-turn notes (size, canon), the format reminder and its program steps. RO_COMPAT_GM_TEXT.
+ *
  * Point the frontend's custom OpenAI-compatible API at http://<host>:<port>/v1; the model field picks a
  * ro.config.yaml alias (luna, glm53f, haiku55…) or a vendor/model id; an unknown name is refused (404
  * model_not_found), and --model is used only when the request names no model.
@@ -46,6 +49,7 @@ const { values: o } = parseArgs({
     host: { type: 'string', default: '127.0.0.1' },
     model: { type: 'string' },
     style: { type: 'string', default: 'plain' },
+    'gm-text': { type: 'string' },
     'no-sizer': { type: 'boolean', default: false },
     'sizer-model': { type: 'string' },
     position: { type: 'string', default: 'end' },
@@ -89,6 +93,8 @@ o['display-details-format'] ??= o['display-format'] ?? process.env.RO_COMPAT_DIS
 o.heard ??= /^(1|true|yes|on)$/i.test(process.env.RO_COMPAT_HEARD ?? '');
 o.format ??= process.env.RO_COMPAT_FORMAT || 'off';
 o['format-stream'] ??= process.env.RO_COMPAT_FORMAT_STREAM || 'append';
+o['gm-text'] ??= process.env.RO_COMPAT_GM_TEXT || 'full';
+if (!['full', 'off'].includes(o['gm-text'])) throw new Error(`--gm-text ${o['gm-text']}: use full or off`);
 if (!['off', 'remind', 'repair', 'both'].includes(o.format)) throw new Error(`--format ${o.format}: use off, remind, repair or both`);
 if (!['append', 'hold'].includes(o['format-stream'])) throw new Error(`--format-stream ${o['format-stream']}: use append or hold`);
 if (o['format-model']) config.model(o['format-model']);
@@ -118,6 +124,7 @@ const server: CompatServer = new CompatServer({
   prompts: PromptLibrary.load('prompts'),
   defaultModel: o.model ?? role.spec.model,
   style: o.style ? o.style.split(',').filter(Boolean) : [],
+  gmText: o['gm-text'] as 'full' | 'off',
   promises: !o['no-promises'],
   position: o.position === 'system' ? 'system' : 'end',
   key: o.key || undefined,
@@ -163,7 +170,7 @@ if (keyless)
       ? `Warning: provider "${role.spec.provider}" has no API key on this machine and --key is set, so the client's key is not passed on. Put OPENROUTER_API_KEY=... in .env in the project folder.`
       : `Note: provider "${role.spec.provider}" has no API key on this machine (OPENROUTER_API_KEY in .env or the environment). The API key you enter in the client will be used for it.`,
   );
-say(`Roleplay Orchestrator compatibility server: http://${o.host}:${o.port}/v1  (model when the client names none: ${o.model ?? role.spec.model}; unknown names are refused; style ${o.style || 'none'}; reply size ${o['no-sizer'] ? 'not managed (--style length,plain fixes it)' : 'decided per turn'}; canon ${o.canon}; thoughts cut ${o.heard ? 'on' : 'off'}; desk ${deskModel}; shown reasoning ${o.thoughts ? 'on' : 'off'}; display details ${o['display-details']} [${o['display-details-format']}]; format keeper ${o.format}${o.format === 'repair' || o.format === 'both' ? ` (stream: ${o['format-stream']})` : ''})`);
+say(`Roleplay Orchestrator compatibility server: http://${o.host}:${o.port}/v1  (model when the client names none: ${o.model ?? role.spec.model}; unknown names are refused; GM text ${o['gm-text'] === 'off' ? 'off (the preset is the GM text)' : `ours, style ${o.style || 'none'}`}; reply size ${o['no-sizer'] ? 'not managed (--style length,plain fixes it)' : 'decided per turn'}; canon ${o.canon}; thoughts cut ${o.heard ? 'on' : 'off'}; desk ${deskModel}; shown reasoning ${o.thoughts ? 'on' : 'off'}; display details ${o['display-details']} [${o['display-details-format']}]; format keeper ${o.format}${o.format === 'repair' || o.format === 'both' ? ` (stream: ${o['format-stream']})` : ''})`);
 say(`Trace: ${traceFile} · live log: ${live} (npm run logs -- --follow ${traceFile} --show debug)`);
 say(
   shelf.loaded.length
