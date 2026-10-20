@@ -12,8 +12,9 @@ import { parseTemplateFile, precompileTemplate } from '../src/prompts/library.ts
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
-export const PLUGIN_VERSION = '0.1.1';
-const PROMPTS = ['gm/desk.md', 'gm/listeners.md', 'canon/decide.md'];
+export const PLUGIN_VERSION = '0.2.0';
+/** Every prompt the plugin renders (test/plugin.test.ts checks the list against plugin/src). */
+export const PROMPTS = ['gm/desk.md', 'gm/listeners.md', 'canon/decide.md', 'world/primer.md', 'world/facts.md', 'story/write.md', 'story/tick.md'];
 
 const header = [
   '//@name roleplay_orchestrator',
@@ -21,7 +22,7 @@ const header = [
   '//@api 3.0',
   `//@version ${PLUGIN_VERSION}`,
   '// Built from roleplay-orchestrator (plugin/src). Rewrites the main request only;',
-  "// the auxiliary model set in RisuAI does the desk and canon calls. Settings: settings menu → Roleplay Orchestrator.",
+  "// the auxiliary model set in RisuAI does the desk and canon calls. Panel: settings menu or chat menu → Roleplay Orchestrator.",
 ].join('\n');
 
 export async function buildPlugin(outfile = join(here, 'dist', 'roleplay_orchestrator.js')): Promise<string> {
@@ -43,6 +44,7 @@ export async function buildPlugin(outfile = join(here, 'dist', 'roleplay_orchest
     charset: 'utf8',
     legalComments: 'none',
     banner: { js: header },
+    define: { __RO_VERSION__: JSON.stringify(PLUGIN_VERSION) },
     // Handlebars falls back to its own small SourceNode when source-map is missing; the plugin never needs source maps.
     alias: { 'node:crypto': shim('crypto.ts'), 'node:fs': shim('empty.ts'), 'node:path': shim('empty.ts'), yaml: shim('empty.ts'), 'source-map': shim('empty.ts') },
     minify: true,

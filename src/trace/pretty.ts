@@ -15,16 +15,18 @@
  * - prompt — the full messages sent with each call (long);
  * - reply  — the full raw answer of each call (long).
  * - format — the format keeper: the output elements the card requires, which the reply has, what was added (docs/research/format-keeper.md);
- * Presets: brief (turn, desk, canon, size, gm, format), debug (brief + plan, calls, net, tools), all, off.
+ * - story — the plugin's story threads: the pace of the scene, the live threads, writes (docs/research/storylines.md);
+ * - request — what the RisuAI plugin changed in the request it was given: messages cut, notes added (docs/plugin.md).
+ * Presets: brief (turn, desk, canon, size, gm, format, story), debug (brief + plan, calls, net, tools, request), all, off.
  */
 import type { Span, TraceEvent } from './trace.ts';
 
-export const CATEGORIES = ['turn', 'desk', 'canon', 'size', 'gm', 'format', 'plan', 'calls', 'net', 'tools', 'prompt', 'reply'] as const;
+export const CATEGORIES = ['turn', 'desk', 'canon', 'size', 'gm', 'format', 'story', 'plan', 'calls', 'net', 'tools', 'request', 'prompt', 'reply'] as const;
 export type Category = (typeof CATEGORIES)[number];
 const PRESETS: Record<string, Category[]> = {
   off: [],
-  brief: ['turn', 'desk', 'canon', 'size', 'gm', 'format'],
-  debug: ['turn', 'desk', 'canon', 'size', 'gm', 'format', 'plan', 'calls', 'net', 'tools'],
+  brief: ['turn', 'desk', 'canon', 'size', 'gm', 'format', 'story'],
+  debug: ['turn', 'desk', 'canon', 'size', 'gm', 'format', 'story', 'plan', 'calls', 'net', 'tools', 'request'],
   all: [...CATEGORIES],
 };
 
@@ -44,7 +46,7 @@ export function parseShow(spec: string | undefined, fallback = 'brief'): Set<Cat
 /** Which category a model call belongs to, by its role. */
 function callCategory(full: string): Category {
   const role = full.split(':')[0]!;
-  if (role === 'desk') return 'desk';
+  if (role === 'desk' || role === 'listeners') return 'desk';
   if (role === 'canon') return 'canon';
   if (role === 'sizer') return 'size';
   if (role === 'format') return 'format';
@@ -55,6 +57,9 @@ function callCategory(full: string): Category {
 
 /** Which category a note belongs to, by its name ("desk", "canon.decision", …). */
 function noteCategory(name: string): Category {
+  // The whole request as the plugin received it is as long as a prompt; the player's own notes belong to the turn.
+  if (name === 'request.in') return 'prompt';
+  if (name === 'player.comment') return 'turn';
   const head = name.split('.')[0]!;
   return (CATEGORIES as readonly string[]).includes(head) ? (head as Category) : 'tools';
 }
@@ -139,7 +144,8 @@ export class PrettyLog {
   private ended(span: Span): void {
     if (span.kind !== 'llm') return;
     const role = String(span.attrs.role ?? span.name);
-    const cat = callCategory(role);
+    // A call may name its category (the plugin files its calls under "calls": the summary shows only decisions).
+    const cat = (CATEGORIES as readonly string[]).includes(String(span.attrs.category)) ? (span.attrs.category as Category) : callCategory(role);
     const u = span.attrs.usage as { promptTokens: number; completionTokens: number; reasoningTokens?: number; cachedTokens?: number } | undefined;
     const cost = Number(span.attrs.costUsd ?? 0);
     const took = (span.endedAt ?? span.startedAt) - span.startedAt;
@@ -148,16 +154,19 @@ export class PrettyLog {
     if (span.error && this.on('net')) this.line(span.endedAt ?? span.startedAt, 'net', this.c('31', `${role} → ${span.attrs.model} failed: ${clip(span.error, 300)}`), '31');
     if (span.error) return;
     const tokens = u ? `${k(u.promptTokens)}→${k(u.completionTokens)} tok${u.reasoningTokens ? ` (reasoning ${k(u.reasoningTokens)})` : ''}${u.cachedTokens ? ` · cached ${k(u.cachedTokens)}` : ''}` : '';
+    // The RisuAI plugin knows neither tokens nor price: leave them out rather than print zeros.
+    const spent = [tokens, span.attrs.costUsd === undefined ? '' : usd(cost)].filter(Boolean).map((x) => ` · ${x}`).join('');
+    const about = span.attrs.about ? ` — ${clip(String(span.attrs.about), this.o.width ?? 200)}` : '';
     if (cat === 'gm' && this.on('gm')) {
       // How much of the answer was the private plan (estimated by its share of the text).
       const plan = /<plan>([\s\S]*?)(<\/plan>|$)/i.exec(content)?.[1] ?? '';
       const share = content.length ? plan.length / content.length : 0;
       const split = plan && u ? ` (plan ~${k(Math.round(u.completionTokens * share))}, text ~${k(Math.round(u.completionTokens * (1 - share)))})` : '';
       const ttft = span.attrs.ttftMs ? ` (first words ${secs(Number(span.attrs.ttftMs))})` : '';
-      this.line(span.endedAt!, 'gm', `← ${span.attrs.answeredBy ?? span.attrs.model} ${secs(took)}${ttft} · ${tokens}${split} · ${usd(cost)}${replayed}`, '32');
+      this.line(span.endedAt!, 'gm', `← ${span.attrs.answeredBy ?? span.attrs.model} ${secs(took)}${ttft}${spent ? ` · ${tokens}${split} · ${usd(cost)}` : ''}${replayed}`, '32');
     } else if (cat !== 'gm' && this.on(cat)) {
       const label = cat === 'calls' || cat === 'tools' ? `${role} ` : role.includes(':') ? `(${role.split(':').slice(1).join(':')}) ` : '';
-      this.line(span.endedAt!, cat, `${label}← ${span.attrs.answeredBy ?? span.attrs.model} ${secs(took)} · ${tokens} · ${usd(cost)}${replayed}`, cat === 'calls' ? '2' : this.colorOf(cat));
+      this.line(span.endedAt!, cat, `${label}← ${span.attrs.answeredBy ?? span.attrs.model ?? 'model'} ${secs(took)}${spent}${replayed}${about}`, cat === 'calls' ? '2' : this.colorOf(cat));
     }
     if (this.on('reply') && content) {
       this.line(span.endedAt!, 'reply', `${role} ← ${span.attrs.model}`, '2');
@@ -171,7 +180,7 @@ export class PrettyLog {
   }
 
   private colorOf(cat: Category): string {
-    return { turn: '1', desk: '36', canon: '33', size: '36', gm: '32', format: '36', plan: '35', calls: '2', net: '31', tools: '34', prompt: '2', reply: '2' }[cat];
+    return { turn: '1', desk: '36', canon: '33', size: '36', gm: '32', format: '36', story: '35', plan: '35', calls: '2', net: '31', tools: '34', request: '34', prompt: '2', reply: '2' }[cat];
   }
 
   private noted(span: Span): void {
@@ -190,17 +199,58 @@ export class PrettyLog {
         return;
       }
       case 'turn.end': {
-        const tok = `${k(Number(a.promptTokens ?? 0))}→${k(Number(a.completionTokens ?? 0))} tok`;
+        // The plugin reports no tokens or price (RisuAI does not pass them on).
+        const tok = a.promptTokens === undefined ? '' : ` · ${k(Number(a.promptTokens ?? 0))}→${k(Number(a.completionTokens ?? 0))} tok`;
+        const cost = a.costUsd === undefined ? '' : ` · ${usd(Number(a.costUsd))}`;
         const left = this.o.budget?.();
         const budget = left ? ` · left $${left.usd.toFixed(2)}${left.scope === 'key' ? ' on the key' : ''}` : '';
-        this.line(at, 'turn', this.c('1', `── ${a.turn ?? ''} done · ${a.calls} calls · ${tok} · ${usd(Number(a.costUsd ?? 0))}${budget} · ${secs(Number(a.latencyMs ?? 0))}${a.error ? ` · ERROR ${a.error}` : ''} ──`), col);
+        this.line(at, 'turn', this.c('1', `── ${a.turn ?? ''} done · ${a.calls} calls${tok}${cost}${budget} · ${secs(Number(a.latencyMs ?? 0))}${a.error ? ` · ERROR ${a.error}` : ''} ──`), col);
+        return;
+      }
+      case 'player.comment':
+        this.line(at, 'turn', `your note on message #${a.i} (${a.role === 'char' ? 'the answer' : 'your message'}): ${a.text}`, '33');
+        if (a.excerpt) this.more(`on: «${clip(String(a.excerpt), w)}»`);
+        return;
+      case 'story':
+        this.line(at, 'story', `pace ${a.pace ?? '?'}${a.pace === 'slack' && Number(a.slack) > 1 ? ` (${a.slack} turns in a row)` : ''} · ${(a.live as string[] | undefined)?.length ? `live: ${(a.live as string[]).map((x) => `«${x}»`).join(', ')}` : 'no live thread'}${a.writing ? ' · writing threads in the background' : ''}`, col);
+        return;
+      case 'story.written': {
+        this.line(at, 'story', `threads written${a.model ? ` by ${a.model}` : ''}: ${(a.titles as string[] | undefined)?.map((x) => `«${x}»`).join(', ') || 'none'}`, col);
+        return;
+      }
+      case 'turn.skipped':
+        this.line(at, 'turn', this.c('2', `── ${a.turn ?? ''} left as it was: ${a.reason} ──`), col);
+        return;
+      case 'desk.cached':
+        this.line(at, 'desk', 'same turn as before (a swipe or a regenerated answer): the desk is read from memory, no call', col);
+        return;
+      case 'desk.backfill':
+        this.line(at, 'desk', `earlier turns: ${a.checked} without a desk${a.read !== undefined ? `, ${a.read} read now` : ''}${a.leftAsIs ? `, ${a.leftAsIs} left as they were (only the latest ${a.limit ?? 4} are read per turn)` : ''}`, col);
+        return;
+      case 'request.out': {
+        // The player's message of this turn and added messages in full (they carry the notes); earlier ones in short.
+        const changes = (a.changes as { i: number; role: string; before?: string; after?: string; added?: boolean }[] | undefined) ?? [];
+        this.line(at, 'request', changes.length ? `${changes.length} change(s) to the request (${a.messages} messages)` : `request left as it was (${a.messages} messages)`, col);
+        for (const c of changes) {
+          if (c.added) this.more(`+ #${c.i} ${c.role}, added:\n${c.after}`);
+          else if (c.i === a.turn) this.more(`~ #${c.i} ${c.role}, this turn — was: «${clip(String(c.before ?? ''), w)}»\n  now:\n${c.after}`);
+          else this.more(`~ #${c.i} ${c.role}, earlier: «${clip(String(c.before ?? ''), w / 2)}» → «${clip(String(c.after ?? ''), w / 2)}»`);
+        }
+        return;
+      }
+      case 'request.in': {
+        const msgs = (a.messages as { role: string; content: unknown }[] | undefined) ?? [];
+        this.line(at, 'prompt', `the request as RisuAI gave it: ${msgs.length} messages`, '2');
+        msgs.forEach((m, i) => this.more(`[#${i} ${m.role}]\n${typeof m.content === 'string' ? m.content : JSON.stringify(m.content)}`));
         return;
       }
       case 'turn.aborted':
         this.line(at, 'turn', this.c('33', `── ${a.turn ?? ''} aborted (client disconnected) ──`), col);
         return;
       case 'desk': {
-        const out = [`size ${a.size}${a.why ? ` — ${a.why}` : ''}${a.spoke === false ? ' · said nothing aloud' : ''}`];
+        // Its own line: under the plugin's summary no call line comes before it.
+        this.line(at, 'desk', `size ${a.size}${a.why ? ` — ${a.why}` : ''}${a.spoke === false ? ' · said nothing aloud' : ''}`, col);
+        const out: string[] = [];
         for (const x of (a.cut as string[] | undefined) ?? []) out.push(`cut (private): ${clip(x, w)}`);
         for (const x of (a.unseen as string[] | undefined) ?? []) out.push(`unseen: ${clip(x, w)}`);
         for (const x of (a.unmatched as string[] | undefined) ?? []) out.push(`not found in the turn: ${clip(x, w)}`);

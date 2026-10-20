@@ -758,7 +758,7 @@ export class CompatServer {
     const key = createHash('sha1').update(JSON.stringify([input, listeners])).digest('hex');
     const hit = this.deskCache.get(key);
     if (hit && (hit.things || !things)) return hit.desk;
-    const p = this.o.prompts.render('gm.desk', { player: "the user's character", last: before || '(the story begins)', input: input || '(no words or actions this turn)', events: '', listeners, canon: things, ...(this.o.sizer ?? OWNER_SIZES) }).text;
+    const p = this.o.prompts.render('gm.desk', { player: "the user's character", last: before || '(the story begins)', input: input || '(no words or actions this turn)', events: '', listeners, canon: things, hearers: '', hearing_now: false, ...(this.o.sizer ?? OWNER_SIZES) }).text;
     try {
       const d = (await llm.chatJSON(model, { messages: [{ role: 'user', content: p }], params: { temperature: 0, max_tokens: 1200 } }, DeskZ, { role: 'desk', schemaName: 'desk', tracer: this.o.tracer, signal })).data;
       this.deskCache.set(key, { desk: d, things });

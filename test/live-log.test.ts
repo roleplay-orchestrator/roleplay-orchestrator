@@ -5,7 +5,7 @@ import { BudgetWatch, budgetLine, openRouterBudget } from '../src/llm/budget.ts'
 
 describe('live log (docs/logging.md)', () => {
   it('parses presets and categories, with removals, and refuses unknown names', () => {
-    expect([...parseShow('brief')]).toEqual(['turn', 'desk', 'canon', 'size', 'gm', 'format']);
+    expect([...parseShow('brief')]).toEqual(['turn', 'desk', 'canon', 'size', 'gm', 'format', 'story']);
     expect([...parseShow('debug,-plan,prompt')].includes('plan')).toBe(false);
     expect(parseShow('debug,-plan,prompt').has('prompt')).toBe(true);
     expect(parseShow('off').size).toBe(0);

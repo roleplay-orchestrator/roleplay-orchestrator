@@ -23,8 +23,28 @@ export const DeskZ = z.object({
   unseen: z.array(z.string()).nullish(),
   /** With canon on (M2): things named aloud or shown that the people of the story may not know. */
   things: z.array(ThingZ).nullish(),
+  /** With hearing_now (the plugin): who perceives the player's thoughts right now, new temporary listeners included. */
+  hearing: z.array(z.object({ name: z.string(), now: z.boolean(), why: z.string().nullish(), hears: z.enum(['all', 'addressed']).nullish() })).nullish(),
 });
 export type Desk = z.infer<typeof DeskZ>;
+export type Hearing = NonNullable<Desk['hearing']>[number];
+
+/**
+ * The listeners as the desk reads them when it decides who hears right now: every one of them with how they hear and
+ * what was true last turn ("did not perceive them: asleep"); temporary listeners from last turn too.
+ */
+export function hearersText(listeners: Listener[], before: Hearing[]): string {
+  const key = (n: string) => n.trim().toLowerCase();
+  const was = new Map(before.map((h) => [key(h.name), h]));
+  const all = [...listeners.map((l) => ({ name: l.name, how: l.how ?? undefined, hears: l.hears ?? 'addressed' })), ...before.filter((h) => h.now && !listeners.some((l) => key(l.name) === key(h.name))).map((h) => ({ name: h.name, how: 'for now', hears: h.hears ?? 'all' }))];
+  return all
+    .map((l) => {
+      const h = was.get(key(l.name));
+      const last = !h ? '' : h.now ? ' Last turn: perceived them.' : ` Last turn: did not perceive them${h.why ? ` (${h.why})` : ''}.`;
+      return `- ${l.name}${l.how ? `: ${l.how}` : ''} (${l.hears === 'all' ? 'every thought' : 'only thoughts directed at them'}).${last}`;
+    })
+    .join('\n');
+}
 
 /** Who in the story perceives the player character's thoughts (prompts/gm/listeners.md), read once from the card (M1 v3). */
 export const ListenersZ = z.object({ listeners: z.array(z.object({ name: z.string(), how: z.string().nullish(), hears: z.enum(['all', 'addressed']).nullish() })) });

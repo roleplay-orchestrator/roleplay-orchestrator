@@ -132,7 +132,40 @@ describe('the plugin turn', () => {
     const { ask } = fakeAsk({ private: ['I wonder if she can tell I am lost.'], listeners: [{ name: 'Lyra', hears: 'all', how: 'reads minds' }] });
     const r = await processTurn(msgs, ctx, { ask, store: memoryStore(), prompts }, { ...DEFAULT_SETTINGS, canon: false });
     expect(r.messages[4]!.content).toContain('[Unspoken — only Lyra (reads minds) can perceive this.');
-    expect(r.report.listeners).toContain('hears every thought: Lyra');
+    expect(r.report.listeners).toBe('Lyra: hears');
+    const off = await processTurn(msgs, ctx, { ask, store: memoryStore(), prompts }, { ...DEFAULT_SETTINGS, canon: false, hearingNow: false });
+    expect(off.report.listeners).toContain('hears every thought: Lyra');
+    expect(off.messages[4]!.content).toContain('[Unspoken — only Lyra (reads minds) can perceive this.');
+  });
+
+  it('a telepath who is asleep hears nothing: no overheard block, the state holds until the story changes it', async () => {
+    const msgs = rpCore();
+    msgs[1] = { role: 'system', content: 'Lyra the angel reads every mind around her.' };
+    const prompts_: string[] = [];
+    let awake = false;
+    const ask: Deps['ask'] = async (prompt, kind) => {
+      if (kind === 'listeners') return JSON.stringify({ listeners: /reads every mind/.test(prompt) ? [{ name: 'Lyra', hears: 'all', how: 'reads minds' }] : [] });
+      prompts_.push(prompt);
+      const priv = ['I wonder if she can tell I am lost.', 'I hope she sleeps well.'].filter((p) => prompt.includes(p));
+      return JSON.stringify({ size: 'short', why: 'x', spoke: true, private: priv, unseen: [], hearing: [{ name: 'Lyra', now: awake, why: awake ? 'woke up' : 'asleep' }] });
+    };
+    const store = memoryStore();
+    const set = { ...DEFAULT_SETTINGS, canon: false };
+    const r1 = await processTurn(msgs, ctx, { ask, store, prompts }, set);
+    expect(r1.messages[4]!.content).toBe('"Where am I?"\n\n[Length of this reply: short — two to four sentences, under 80 words: answer and stop.]');
+    expect(r1.report.listeners).toBe('Lyra: not now (asleep)');
+    expect(prompts_[0]).toContain('- Lyra: reads minds (every thought).');
+    // A swipe of the same message: the same "before", so the desk comes from the cache.
+    await processTurn(msgs, ctx, { ask, store, prompts }, set);
+    expect(prompts_).toHaveLength(1);
+    // The next turn reads last turn's state.
+    const next = [...msgs.slice(0, 5), { role: 'assistant', content: 'The night is quiet.' }, { role: 'user', content: '"Hello?" I hope she sleeps well.' }];
+    awake = true;
+    const r2 = await processTurn(next, { ...ctx, playerText: '"Hello?" I hope she sleeps well.' }, { ask, store, prompts }, set);
+    expect(prompts_.at(-1)).toContain('Last turn: did not perceive them (asleep).');
+    expect(r2.messages[6]!.content).toContain('[Unspoken — only Lyra (reads minds) can perceive this.');
+    // The earlier turn keeps its own state: no overheard block there.
+    expect(r2.messages[4]!.content).not.toContain('Unspoken');
   });
 
   it('leaves a "continue" alone, and a failing model leaves the request as it was', async () => {
@@ -164,17 +197,21 @@ describe('the plugin bundle', () => {
     expect(source.split('\n')[0]).toBe('//@name roleplay_orchestrator');
     expect(source).toContain('//@api 3.0');
     const storage = new Map<string, unknown>();
+    const device = new Map<string, unknown>();
+    const buttons: { location?: string }[] = [];
     const replacers: ((m: Msg[], mode: string) => Promise<Msg[]>)[] = [];
     const stream = (text: string) => ({ type: 'streaming', result: new ReadableStream({ start: (c) => (c.enqueue({ 0: text.slice(0, 5) }), c.enqueue({ 0: text }), c.close()) }) });
     const risuai = {
       pluginStorage: { getItem: async (k: string) => structuredClone(storage.get(k)) ?? null, setItem: async (k: string, v: unknown) => void storage.set(k, structuredClone(v)) },
       addRisuReplacer: async (type: string, f: (m: Msg[], mode: string) => Promise<Msg[]>) => void (type === 'beforeRequest' && replacers.push(f)),
       registerSetting: async () => ({}),
-      runLLMModel: async (o: { messages: { content: string }[] }) => (/Does anyone in this story perceive/.test(o.messages[0]!.content) ? stream('{"listeners":[]}') : stream(JSON.stringify({ size: 'medium', why: 'ordinary', spoke: true, private: ['I wonder if she can tell I am lost.'], unseen: [], things: [] }))),
+      registerButton: async (b: { location?: string }) => void buttons.push(b),
+      getLocalPluginStorage: async () => ({ getItem: async (k: string) => structuredClone(device.get(k)) ?? null, setItem: async (k: string, v: unknown) => void device.set(k, structuredClone(v)), removeItem: async (k: string) => void device.delete(k) }),
+      runLLMModel: async (o: { messages: { content: string }[] }) => ({ ...(/Does anyone in this story perceive/.test(o.messages[0]!.content) ? stream('{"listeners":[]}') : stream(JSON.stringify({ size: 'medium', why: 'ordinary', spoke: true, private: ['I wonder if she can tell I am lost.'], unseen: [], things: [] }))), model: 'openai/gpt-6-luna' }),
       getCurrentCharacterIndex: async () => 0,
       getCurrentChatIndex: async () => 0,
       getCharacterFromIndex: async () => ({ chaId: 'cha1', name: 'Aniel' }),
-      getChatFromIndex: async () => ({ id: 'chatA', message: [{ role: 'char', data: 'greeting' }, { role: 'user', data: '"Where am I?" I wonder if she can tell I am lost.' }] }),
+      getChatFromIndex: async () => ({ id: 'chatA', name: 'First chat', message: [{ role: 'char', data: 'greeting' }, { role: 'user', data: '"Where am I?" I wonder if she can tell I am lost.' }] }),
     };
     // RisuAI's plugin iframe forbids eval and Function(); 0.1 compiled its prompts with Handlebars there and failed.
     const sandbox = createContext({ risuai, setTimeout, clearTimeout, TextEncoder, console }, { codeGeneration: { strings: false, wasm: true } });
@@ -188,10 +225,29 @@ describe('the plugin bundle', () => {
     expect(await replacers[0]!(aux, 'memory')).toBe(aux);
     const out = await replacers[0]!(rpCore(), 'model');
     expect(out[4]!.content).toBe(`"Where am I?"\n\n[Length of this reply: medium — ${DEFAULT_SETTINGS.sizes.medium}.]`);
-    const log = storage.get('ro.log') as { cut: string[]; errors: string[] }[];
-    expect(log[0]!.errors).toEqual([]);
     expect(sandbox.attempts).toBe(0);
-    expect(log[0]!.cut).toEqual(['I wonder if she can tell I am lost.']);
+    // The trace: on the device, not in the synced save; the summary in the index, every call in the spans.
+    expect([...storage.keys()].some((k) => k.startsWith('ro.trace'))).toBe(false);
+    const index = device.get('ro.trace.index') as { id: string; cut: string[]; errors: string[]; chatName: string; turnNo: number; calls: number }[];
+    expect(index).toHaveLength(1);
+    expect(index[0]).toMatchObject({ errors: [], cut: ['I wonder if she can tell I am lost.'], chatName: 'Aniel · First chat', turnNo: 1 });
+    const spans = device.get(`ro.trace.${index[0]!.id}`) as { kind: string; name: string; attrs: Record<string, unknown> }[];
+    const calls = spans.filter((x) => x.kind === 'llm');
+    expect(calls).toHaveLength(index[0]!.calls);
+    expect(calls.every((c) => c.attrs.model === 'openai/gpt-6-luna' && typeof c.attrs.about === 'string' && typeof c.attrs.content === 'string')).toBe(true);
+    expect(spans.map((x) => x.name)).toEqual(expect.arrayContaining(['turn', 'request.in', 'desk', 'request.out', 'turn.end']));
+    expect(buttons).toEqual([expect.objectContaining({ location: 'chat' })]);
+  });
+
+  it('bundles every prompt the plugin renders', async () => {
+    const { PROMPTS } = await import('../plugin/build.ts');
+    const { readdirSync } = await import('node:fs');
+    const used = new Set<string>();
+    for (const f of readdirSync('plugin/src').filter((x) => x.endsWith('.ts'))) for (const m of readFileSync(`plugin/src/${f}`, 'utf8').matchAll(/render\('([a-z]+\.[a-z]+)'/g)) used.add(m[1]!);
+    const bundled = new Set(PROMPTS.map((p) => p.replace(/\.md$/, '').replace('/', '.')));
+    expect([...used].filter((id) => !bundled.has(id))).toEqual([]);
+    expect(used.size).toBeGreaterThanOrEqual(7);
+    for (const id of used) expect(source).toContain(`"${id}"`);
   });
 
   it('bundles the prompts precompiled: they render as the library compiled at run time does', () => {

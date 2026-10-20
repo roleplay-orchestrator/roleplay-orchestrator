@@ -646,7 +646,7 @@ export class BaselineEngine implements Engine {
     const events = (step.script ?? []).map((e) => `- ${e.text}`).join('\n');
     const sizes = this.opts.sizer ?? OWNER_SIZES;
     const listeners = (await (this.listeners ??= this.readListeners(m))).desk;
-    const prompt = this.ctx.prompts.render('gm.desk', { player: this.playerName, last, input: input || '(no words or actions this turn)', events, listeners, canon: !!this.opts.canon, ...sizes }).text;
+    const prompt = this.ctx.prompts.render('gm.desk', { player: this.playerName, last, input: input || '(no words or actions this turn)', events, listeners, canon: !!this.opts.canon, hearers: '', hearing_now: false, ...sizes }).text;
     try {
       const r = await this.ctx.llm.chatJSON(role.spec, { sampleKey: this.ctx.variant, messages: [{ role: 'user', content: prompt }], params: role.params }, DeskZ, {
         role: 'desk',
