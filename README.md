@@ -1,5 +1,7 @@
 # Roleplay Orchestrator
 
+[한국어 README](README.ko.md)
+
 A RisuAI / PocketRisu plugin, plus an OpenAI-compatible proxy server for SillyTavern, that adds program-level mechanisms around whatever game-master preset and model you already use. Its main job is to stop characters from knowing what they could not know. The code was written by an AI agent (Claude) directed by one human player. Development stopped in December 2026; this repository is a finished snapshot, not an active project.
 
 <!-- toc -->
@@ -19,12 +21,12 @@ A RisuAI / PocketRisu plugin, plus an OpenAI-compatible proxy server for SillyTa
 - **How:**
   - Before the GM model reads your turn, a cheap helper model marks what nobody in the scene could perceive (thoughts, hidden feelings), and the plugin cuts it out. Telepaths named by the card still hear it.
   - When you name something the world may not have, one decision per chat says what it means to the locals.
-- **Install:** import `builds/roleplay_orchestrator-0.2.0.js` in RisuAI → Settings → Plugins, allow it to modify requests, pick an auxiliary model. It works under any preset and calls no network on its own (see [builds/README.md](builds/README.md)).
+- **Install:** import `builds/roleplay_orchestrator-0.3.0.js` in RisuAI → Settings → Plugins, allow it to modify requests, pick an auxiliary model. It works under any preset and calls no network on its own (see [builds/README.md](builds/README.md)).
 - **Measured effect** (synthetic scenes and public RisuRealm cards, LLM judges):
   - mind-reading replies went to zero with no loss of quality in blind pairs;
   - "knows the foreign thing" reactions fell from 20–35% to 0–15%.
   
-  The research is published separately as a research archive.
+  The research is published separately: [rp-research-archive](https://github.com/roleplay-orchestrator/rp-research-archive).
 
 ## Purpose
 
@@ -45,11 +47,11 @@ Why mechanisms in the client and not a better GM prompt: community presets (RP C
 
 ### Plugin (RisuAI or PocketRisu)
 
-1. Download `builds/roleplay_orchestrator-0.2.0.js` (checksum in `builds/SHA256SUMS`).
+1. Download `builds/roleplay_orchestrator-0.3.0.js` (checksum in `builds/SHA256SUMS`).
 2. RisuAI → Settings → Plugins → import the file; remove an older version first. PocketRisu loads plugins only over a trusted connection (localhost or SSH).
 3. On the first turn RisuAI asks whether the plugin may modify requests: allow.
 4. Choose an auxiliary model in RisuAI's model settings. The plugin uses it for the desk, canon and world guide; small fast models are enough (the desk was measured on gpt-5.6-luna). The plugin stores no keys.
-5. Open the panel from the chat menu → "Roleplay Orchestrator", or Settings → Roleplay Orchestrator.
+5. Open the panel from the chat menu → "Roleplay Orchestrator", or Settings → Roleplay Orchestrator. The panel speaks English, Korean and Russian: it follows your browser's language, or pick one under Settings → Language.
 
 Optional: `builds/ro_probe-0.2.0.js` shows what your RisuAI build supports and changes nothing.
 
@@ -106,9 +108,10 @@ Commits in this repository are working snapshots of a longer private history. Ev
 | Oct 18 | `compat-1` | Server ready for daily play: thoughts in the client, format keeper, providers, per-chat canon, card matching, server screen |
 | Oct 19 | `plugin-v0.1.1` | **ADR-0010:** mechanisms move into a RisuAI plugin; the server becomes an extension |
 | Oct 20 | `plugin-v0.2.0` | Who hears right now, panel edits, trace export, player notes, world guide, story threads |
-| Dec 20 | last | Agent mode works behind CLI-backed proxies that emulate tools in text |
+| Dec 20 | — | Agent mode works behind CLI-backed proxies that emulate tools in text |
+| Dec 20 | `plugin-v0.3.0` | Panel in English, Korean and Russian (prompts to the models stay English) |
 
-Not included: bench run data, play traces, chats, agent transcripts and research reports. The research is published separately as a research archive.
+Not included: bench run data, play traces, chats, agent transcripts and research reports. The research is published separately: [rp-research-archive](https://github.com/roleplay-orchestrator/rp-research-archive).
 
 ## License
 

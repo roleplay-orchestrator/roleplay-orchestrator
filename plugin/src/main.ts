@@ -11,7 +11,8 @@ import { extractJson } from '../../src/llm/json.ts';
 import { DEFAULT_SETTINGS, processTurn, type ChatMemory, type Msg, type StoryMaterial, type TurnReport } from './pipeline.ts';
 import { WrittenZ, emptyStory, mergeWritten, type StoryMemory } from './story.ts';
 import { collectComments, stripNotes, withoutComments } from './comments.ts';
-import { renderPanel, type All, type WorldSaved } from './panel.ts';
+import { panelLang, renderPanel, type All, type WorldSaved } from './panel.ts';
+import { translator } from './i18n.ts';
 import { TurnTrace, type Answer } from './trace.ts';
 import { TraceStore, type KV } from './traces.ts';
 import { sourceFromRisu, writePrimer } from './world.ts';
@@ -23,7 +24,7 @@ declare const __RO_VERSION__: string;
 
 const SETTINGS_KEY = 'ro.settings';
 const TIMEOUT_MS = 60_000;
-const DEFAULTS: All = { enabled: true, level: 'brief', traceTurns: 30, ...DEFAULT_SETTINGS };
+const DEFAULTS: All = { enabled: true, level: 'brief', traceTurns: 30, lang: 'auto', ...DEFAULT_SETTINGS };
 
 (async () => {
   const prompts = new PromptLibrary();
@@ -221,7 +222,7 @@ const DEFAULTS: All = { enabled: true, level: 'brief', traceTurns: 30, ...DEFAUL
         },
         write: async (o, progress) => {
           const ch = await risuai.getCharacter();
-          if (!ch) throw new Error('no character open');
+          if (!ch) throw new Error(translator(panelLang(settings.lang))('error.noCharacter'));
           // The lorebook as RisuAI holds it now (the character's, the chat's and the modules'); the character's own otherwise.
           let entries: unknown;
           try {

@@ -13,9 +13,10 @@ import type { ChatMemory, Settings, Size } from './pipeline.ts';
 import { STORY_RULES, type StoryMemory, type Thread } from './story.ts';
 import type { Primer, PrimerOptions } from './world.ts';
 import type { TraceEntry, TraceStore } from './traces.ts';
+import { LANG_NAMES, detectLang, resolveLang, translator, type Lang, type LangSetting, type T } from './i18n.ts';
 
 export type Level = 'brief' | 'debug' | 'all';
-export type All = Settings & { enabled: boolean; level: Level; traceTurns: number };
+export type All = Settings & { enabled: boolean; level: Level; traceTurns: number; lang?: LangSetting };
 
 export interface ChatView {
   key: string;
@@ -54,11 +55,12 @@ export interface PanelDeps {
   close(): void;
 }
 
-const LEVELS: { id: Level; label: string; hint: string }[] = [
-  { id: 'brief', label: 'Summary', hint: 'what was decided: size, cut, canon, who hears thoughts, errors' },
-  { id: 'debug', label: 'Calls', hint: '+ every model call (what it was for, how long) and what changed in the request' },
-  { id: 'all', label: 'Everything', hint: '+ the full prompts, the raw answers and the whole request as RisuAI gave it' },
-];
+const LEVELS: Level[] = ['brief', 'debug', 'all'];
+
+/** The language the panel shows now: the setting, or the browser's language for "auto". */
+export function panelLang(setting: LangSetting | undefined): Lang {
+  return resolveLang(setting, typeof navigator === 'undefined' ? undefined : navigator);
+}
 
 const esc = (s: unknown) =>
   String(s ?? '')
@@ -71,6 +73,7 @@ const CSS = `
 :root{--bg:#16161c;--card:#1f1f28;--input:#111116;--line:#33333f;--text:#e8e5de;--muted:#9a968d;--accent:#c9b88a;--err:#e0896a;--button:#2c2c38}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,sans-serif;-webkit-text-size-adjust:100%}
+html[lang=ko] body{word-break:keep-all;overflow-wrap:anywhere}
 .top{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 12px 0}
 .head{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .head h1{font-size:16px;margin:0;font-weight:600}.head .ver{color:var(--muted);font-size:12px;margin-left:6px;font-weight:400}
@@ -104,20 +107,23 @@ pre.log{margin:0;padding:8px 10px;white-space:pre-wrap;word-break:break-word;fon
 
 let tab = 'turns';
 
-function summaryLine(e: TraceEntry): string {
+function summaryLine(e: TraceEntry, t: T): string {
   const bits = [
     `<span class="muted">${esc(e.at.slice(11, 19))}</span>`,
     e.chatName ? esc(e.chatName) : '',
     e.turnNo ? `#${e.turnNo}` : '',
-    e.skipped ? `<span class="muted">${e.skipped.startsWith('story threads') ? 'story threads, written in the background' : `skipped: ${esc(e.skipped)}`}</span>` : '',
-    e.size ? `<span class="pill">${esc(e.size)}</span>` : '',
-    e.cut.length ? `<span class="pill">cut ${e.cut.length}</span>` : '',
-    e.canon.length ? `<span class="pill">canon ${e.canon.length}</span>` : '',
-    `<span class="muted">${e.calls} call(s), ${(e.ms / 1000).toFixed(1)} s</span>`,
+    e.skipped ? `<span class="muted">${e.skipped.startsWith('story threads') ? t('turns.storyBackground') : t('turns.skipped', { why: esc(e.skipped) })}</span>` : '',
+    e.size ? `<span class="pill">${esc(sizeName(t, e.size))}</span>` : '',
+    e.cut.length ? `<span class="pill">${t('turns.cut', { n: e.cut.length })}</span>` : '',
+    e.canon.length ? `<span class="pill">${t('turns.canon', { n: e.canon.length })}</span>` : '',
+    `<span class="muted">${t('turns.calls', { n: e.calls, s: (e.ms / 1000).toFixed(1) })}</span>`,
     e.errors.length ? `<span class="err">⚠ ${e.errors.length}</span>` : '',
   ];
   return bits.filter(Boolean).join(' · ');
 }
+
+const sizeName = (t: T, size: string) => (size === 'short' || size === 'medium' || size === 'long' ? t(`size.${size}`) : size);
+const paceName = (t: T, pace: string) => (pace === 'slack' || pace === 'rising' || pace === 'peak' || pace === 'after' ? t(`pace.${pace}`) : pace);
 
 /** The spans of a turn as the server's live log would print them at this level. */
 export function renderTurn(spans: unknown[], level: Level): string {
@@ -178,16 +184,12 @@ export function themeCss(t: Record<string, unknown> | undefined): string {
 
 export async function renderPanel(doc: Document, d: PanelDeps): Promise<void> {
   const s = d.settings;
+  const lang = panelLang(s.lang);
+  const t = translator(lang);
+  doc.documentElement.lang = lang;
   doc.head.innerHTML = `<meta name="viewport" content="width=device-width,initial-scale=1"><style>${CSS}${themeCss(d.theme)}</style>`;
-  const tabs = [
-    ['turns', 'Turns'],
-    ['chat', 'This chat'],
-    ['world', 'World'],
-    ['story', 'Story'],
-    ['trace', 'Trace'],
-    ['settings', 'Settings'],
-  ];
-  doc.body.innerHTML = `<div class="top"><div class="head"><h1>Roleplay Orchestrator<span class="ver">${esc(d.version)}</span></h1><button id="close">Close</button></div>
+  const tabs = (['turns', 'chat', 'world', 'story', 'trace', 'settings'] as const).map((id) => [id, t(`tab.${id}`)]);
+  doc.body.innerHTML = `<div class="top"><div class="head"><h1>Roleplay Orchestrator<span class="ver">${esc(d.version)}</span></h1><button id="close">${t('close')}</button></div>
   <div class="tabs">${tabs.map(([id, name]) => `<button data-tab="${id}" class="${tab === id ? 'on' : ''}">${name}</button>`).join('')}</div></div>
   <div class="wrap" id="body"></div>`;
   const $ = <T extends HTMLElement = HTMLInputElement>(id: string) => doc.getElementById(id) as T;
@@ -202,10 +204,10 @@ export async function renderPanel(doc: Document, d: PanelDeps): Promise<void> {
 
   if (tab === 'turns') {
     const entries = await d.traces.index();
-    const level = LEVELS.find((l) => l.id === s.level) ?? LEVELS[0]!;
-    body.innerHTML = `<div class="row"><label>Detail <select id="level">${LEVELS.map((l) => `<option value="${l.id}" ${l.id === level.id ? 'selected' : ''}>${l.label}</option>`).join('')}</select></label></div>
-    <div class="muted small">${esc(level.hint)}</div>
-    ${entries.length ? entries.map((e, i) => `<details class="turn" data-id="${esc(e.id)}" ${i === 0 ? 'open' : ''}><summary>${summaryLine(e)}</summary><pre class="log">…</pre></details>`).join('') : '<p class="muted">Nothing yet: send a message in a chat.</p>'}`;
+    const level = LEVELS.find((l) => l === s.level) ?? LEVELS[0]!;
+    body.innerHTML = `<div class="row"><label>${t('turns.detail')} <select id="level">${LEVELS.map((l) => `<option value="${l}" ${l === level ? 'selected' : ''}>${t(`level.${l}`)}</option>`).join('')}</select></label></div>
+    <div class="muted small">${t(`level.${level}.hint`)}</div>
+    ${entries.length ? entries.map((e, i) => `<details class="turn" data-id="${esc(e.id)}" ${i === 0 ? 'open' : ''}><summary>${summaryLine(e, t)}</summary><pre class="log">…</pre></details>`).join('') : `<p class="muted">${t('turns.empty')}</p>`}`;
     $<HTMLSelectElement>('level').onchange = async () => {
       await d.save({ level: $<HTMLSelectElement>('level').value as Level });
       await renderPanel(doc, d);
@@ -216,7 +218,7 @@ export async function renderPanel(doc: Document, d: PanelDeps): Promise<void> {
       pre.dataset.done = '1';
       const spans = await d.traces.spans(el.dataset.id!);
       const e = entries.find((x) => x.id === el.dataset.id);
-      pre.textContent = spans.length ? renderTurn(spans, level.id) : `No trace kept for this turn.${e?.errors.length ? `\nErrors: ${e.errors.join('\n')}` : ''}`;
+      pre.textContent = spans.length ? renderTurn(spans, level) : `${t('turns.noTrace')}${e?.errors.length ? `\n${t('turns.errors')} ${e.errors.join('\n')}` : ''}`;
     };
     for (const el of Array.from(doc.querySelectorAll<HTMLDetailsElement>('details.turn'))) {
       el.addEventListener('toggle', () => el.open && void fill(el));
@@ -238,38 +240,38 @@ export async function renderPanel(doc: Document, d: PanelDeps): Promise<void> {
       await renderPanel(doc, d);
     };
     const sizeOption = (v: string, label: string) => `<option value="${v}" ${(mine ?? '') === v ? 'selected' : ''}>${label}</option>`;
-    body.innerHTML = `<div class="muted small">${esc(chat.name || 'no chat open')}</div>
-    <h3>Last turn</h3>
+    body.innerHTML = `<div class="muted small">${esc(chat.name || t('chat.none'))}</div>
+    <h3>${t('chat.lastTurn')}</h3>
     ${
       last
         ? `<div class="card"><div class="muted small">«${esc(last.excerpt)}${last.excerpt.length >= 160 ? '…' : ''}»</div>
-      <label>Reply size <select id="size">${sizeOption('', `as the desk decided${last.size ? ` (${last.size})` : ''}`)}${sizeOption('short', 'short')}${sizeOption('medium', 'medium')}${sizeOption('long', 'long')}</select></label>
-      <div class="muted small">${last.why ? `Desk: ${esc(last.why)}. ` : ''}Takes effect when you swipe or regenerate the answer to this message.</div></div>`
-        : '<div class="muted">No turn in this chat yet.</div>'
+      <label>${t('chat.replySize')} <select id="size">${sizeOption('', t('chat.asDesk', { size: last.size ? ` (${esc(sizeName(t, last.size))})` : '' }))}${sizeOption('short', t('size.short'))}${sizeOption('medium', t('size.medium'))}${sizeOption('long', t('size.long'))}</select></label>
+      <div class="muted small">${last.why ? t('chat.desk', { why: esc(last.why) }) : ''}${t('chat.sizeWhen')}</div></div>`
+        : `<div class="muted">${t('chat.noTurn')}</div>`
     }
-    <h3>Canon</h3>
-    <div class="muted small">What this world makes of things the player named or showed. Change a decision and it becomes yours; forget one and it is never decided again in this chat.</div>
+    <h3>${t('chat.canon')}</h3>
+    <div class="muted small">${t('chat.canonHint')}</div>
     ${
       canon.length
         ? canon
             .map(
-              (r, i) => `<div class="item"><div><b>${esc(r.term)}</b>${last?.canon.includes(r.term) ? ' <span class="pill">last turn</span>' : ''}${r.source === 'user' ? ' <span class="pill">yours</span>' : r.confidence === 'low' ? ' <span class="pill">unsure</span>' : ''}
-      <div class="row"><select data-status="${i}">${(['absent', 'rare', 'exists'] as const).map((st) => `<option ${st === r.status ? 'selected' : ''}>${st}</option>`).join('')}</select></div>
+              (r, i) => `<div class="item"><div><b>${esc(r.term)}</b>${last?.canon.includes(r.term) ? ` <span class="pill">${t('chat.pillLast')}</span>` : ''}${r.source === 'user' ? ` <span class="pill">${t('chat.pillYours')}</span>` : r.confidence === 'low' ? ` <span class="pill">${t('chat.pillUnsure')}</span>` : ''}
+      <div class="row"><select data-status="${i}">${(['absent', 'rare', 'exists'] as const).map((st) => `<option value="${st}" ${st === r.status ? 'selected' : ''}>${t(`canon.${st}`)}</option>`).join('')}</select></div>
       <textarea data-fact="${i}" rows="2" style="height:auto">${esc(r.fact)}</textarea>
-      <div class="row"><button data-save="${i}">Save</button><button data-forget="${i}">Forget</button></div></div></div>`,
+      <div class="row"><button data-save="${i}">${t('save')}</button><button data-forget="${i}">${t('chat.forget')}</button></div></div></div>`,
             )
             .join('')
-        : '<div class="muted">No decisions yet.</div>'
+        : `<div class="muted">${t('chat.noDecisions')}</div>`
     }
-    <h3>Your points</h3>
-    <div class="muted small">Facts of this story the GM must keep to, and that canon decisions follow.</div>
+    <h3>${t('chat.points')}</h3>
+    <div class="muted small">${t('chat.pointsHint')}</div>
     ${points.map((p, i) => `<div class="item"><div>${esc(p)}</div><button data-unpoint="${i}">✕</button></div>`).join('')}
-    <div class="row"><input type="text" id="point" placeholder="e.g. Nobody here has heard of magic"><button id="addpoint">Add</button></div>
-    <h3>Your notes</h3>
-    <div class="muted small">Write <code>{{comment::…}}</code> anywhere in a message, yours or the answer (edit it): it shows in the chat, no model reads it, and the trace keeps it next to the turn.</div>
-    ${chat.comments.length ? chat.comments.map((c) => `<div class="item"><div>#${c.i} ${c.role === 'char' ? 'answer' : 'you'}: ${esc(c.text)}<div class="muted small">on «${esc(c.excerpt.slice(0, 90))}…»</div></div></div>`).join('') : '<div class="muted">None in this chat.</div>'}
-    <h3>Hear the player's thoughts</h3>
-    ${listeners.length ? listeners.map((x) => `<div class="item"><div><b>${esc(x.name)}</b> — ${x.hears === 'all' ? 'every thought' : 'thoughts addressed to them'}${x.how ? `<div class="muted small">${esc(x.how)}</div>` : ''}</div></div>`).join('') : '<div class="muted">Nobody (read from the setup).</div>'}`;
+    <div class="row"><input type="text" id="point" placeholder="${esc(t('chat.pointPlaceholder'))}"><button id="addpoint">${t('chat.add')}</button></div>
+    <h3>${t('chat.notes')}</h3>
+    <div class="muted small">${t('chat.notesHint')}</div>
+    ${chat.comments.length ? chat.comments.map((c) => `<div class="item"><div>#${c.i} ${c.role === 'char' ? t('chat.noteAnswer') : t('chat.noteYou')}: ${esc(c.text)}<div class="muted small">${t('chat.noteOn', { text: esc(c.excerpt.slice(0, 90)) })}</div></div></div>`).join('') : `<div class="muted">${t('chat.noNotes')}</div>`}
+    <h3>${t('chat.listeners')}</h3>
+    ${listeners.length ? listeners.map((x) => `<div class="item"><div><b>${esc(x.name)}</b> — ${x.hears === 'all' ? t('chat.hearsAll') : t('chat.hearsAddressed')}${x.how ? `<div class="muted small">${esc(x.how)}</div>` : ''}</div></div>`).join('') : `<div class="muted">${t('chat.noListeners')}</div>`}`;
     if (last) {
       $<HTMLSelectElement>('size').onchange = () =>
         edit((x) => {
@@ -314,24 +316,24 @@ export async function renderPanel(doc: Document, d: PanelDeps): Promise<void> {
   if (tab === 'world') {
     const cur = await d.world.current();
     const w = cur.saved;
-    body.innerHTML = `<div class="muted small">${esc(cur.name || 'no character open')}</div>
-    <p class="muted small">What a person of this world knows, written from the card and its lorebook with the secrets left out, so you can play someone from here without reading the setup. Only you see it: it is never sent to the GM. Careful reads the lorebook part by part and keeps only common knowledge (several calls); quick is one call over the whole setup.</p>
-    <label>Who you play <input type="text" id="who" placeholder="an ordinary local (or e.g. a young noble of the capital)" value="${esc(w?.who ?? '')}"></label>
-    <label>Language <input type="text" id="lang" value="${esc(w?.language ?? 'English')}"></label>
-    <label>Way <select id="mode"><option value="careful" ${w?.mode !== 'quick' ? 'selected' : ''}>careful (part by part)</option><option value="quick" ${w?.mode === 'quick' ? 'selected' : ''}>quick (one call)</option></select></label>
-    <div class="row"><button class="primary" id="write" ${cur.id ? '' : 'disabled'}>${w ? 'Write again' : 'Write'}</button>${w?.text ? '<button id="wcopy">Copy</button><button id="wdl">Download .txt</button>' : ''}</div>
-    <div id="wstatus" class="muted small" style="margin:8px 0">${w ? `${w.mode}, ${esc(w.at.slice(0, 16).replace('T', ' '))} · ${w.calls} call(s) · read ${w.read.toLocaleString()} of ${w.total.toLocaleString()} characters${w.read < w.total ? ' (the rest was left out)' : ''}` : ''}</div>
-    <div id="wtext" class="card" style="white-space:pre-wrap;${w ? '' : 'display:none'}">${w ? (w.text ? esc(w.text) : '<span class="muted">This setup says almost nothing that ordinary people here would know: it is mostly instructions for the GM, or secrets.</span>') : ''}</div>`;
+    body.innerHTML = `<div class="muted small">${esc(cur.name || t('world.none'))}</div>
+    <p class="muted small">${t('world.about')}</p>
+    <label>${t('world.who')} <input type="text" id="who" placeholder="${esc(t('world.whoPlaceholder'))}" value="${esc(w?.who ?? '')}"></label>
+    <label>${t('world.language')} <input type="text" id="lang" value="${esc(w?.language ?? t('world.languageDefault'))}"></label>
+    <label>${t('world.way')} <select id="mode"><option value="careful" ${w?.mode !== 'quick' ? 'selected' : ''}>${t('world.careful')}</option><option value="quick" ${w?.mode === 'quick' ? 'selected' : ''}>${t('world.quick')}</option></select></label>
+    <div class="row"><button class="primary" id="write" ${cur.id ? '' : 'disabled'}>${w ? t('world.writeAgain') : t('world.write')}</button>${w?.text ? `<button id="wcopy">${t('copy')}</button><button id="wdl">${t('world.download')}</button>` : ''}</div>
+    <div id="wstatus" class="muted small" style="margin:8px 0">${w ? t('world.status', { mode: w.mode === 'quick' ? t('world.modeQuick') : t('world.modeCareful'), date: esc(w.at.slice(0, 16).replace('T', ' ')), n: w.calls, read: w.read.toLocaleString(), total: w.total.toLocaleString(), rest: w.read < w.total ? t('world.statusRest') : '' }) : ''}</div>
+    <div id="wtext" class="card" style="white-space:pre-wrap;${w ? '' : 'display:none'}">${w ? (w.text ? esc(w.text) : `<span class="muted">${t('world.empty')}</span>`) : ''}</div>`;
     const status = (t: string) => ($('wstatus').textContent = t);
     $('write').onclick = async () => {
       const btn = $<HTMLButtonElement>('write');
       btn.disabled = true;
-      status('writing…');
+      status(t('world.writing'));
       try {
-        await d.world.write({ who: $('who').value, language: $('lang').value, mode: $<HTMLSelectElement>('mode').value as 'quick' | 'careful' }, (done, total) => status(`reading the setup: part ${done} of ${total}…`));
+        await d.world.write({ who: $('who').value, language: $('lang').value, mode: $<HTMLSelectElement>('mode').value as 'quick' | 'careful' }, (done, total) => status(t('world.reading', { done, total })));
         await renderPanel(doc, d);
       } catch (e) {
-        status(`failed: ${e instanceof Error ? e.message : String(e)}`);
+        status(t('world.failed', { error: e instanceof Error ? e.message : String(e) }));
         btn.disabled = false;
       }
     };
@@ -342,7 +344,7 @@ export async function renderPanel(doc: Document, d: PanelDeps): Promise<void> {
         doc.body.appendChild(area);
         const ok = await copy(doc, area);
         area.remove();
-        status(ok ? 'copied' : 'This RisuAI does not let plugins copy: select the text and copy it by hand.');
+        status(ok ? t('world.copied') : t('world.noCopy'));
       };
       $('wdl').onclick = () => download(doc, `world-${(cur.name || 'character').replace(/[^\p{L}\p{N}]+/gu, '-')}.txt`, w.text);
     }
@@ -357,23 +359,23 @@ export async function renderPanel(doc: Document, d: PanelDeps): Promise<void> {
       await d.story.edit(key, change);
       await renderPanel(doc, d);
     };
-    const thread = (t: Thread) => `<div class="item"><div>
-      <div class="row"><span class="pill">${t.status}</span><span class="muted small">written at turn ${t.at}${t.status === 'live' && t.untouched ? ` · untouched ${t.untouched} turn(s)` : ''}</span></div>
-      <input type="text" data-f="title" data-id="${esc(t.id)}" value="${esc(t.title)}">
-      <textarea rows="2" style="height:auto" data-f="pressure" data-id="${esc(t.id)}" placeholder="who presses, what they want">${esc(t.pressure)}</textarea>
-      <textarea rows="4" style="height:auto" data-f="signs" data-id="${esc(t.id)}" placeholder="signs, one per line">${esc(t.signs.join('\n'))}</textarea>
-      <input type="text" data-f="question" data-id="${esc(t.id)}" value="${esc(t.question)}" placeholder="the open question">
-      <div class="muted small">Next sign: ${esc(t.signs[t.next] ?? '—')}</div>
-      <div class="row"><button data-act="save" data-id="${esc(t.id)}">Save</button>${t.status === 'live' ? `<button data-act="quiet" data-id="${esc(t.id)}">Quiet</button><button data-act="resolved" data-id="${esc(t.id)}">Resolved</button>` : `<button data-act="live" data-id="${esc(t.id)}">Bring back</button>`}<button data-act="delete" data-id="${esc(t.id)}">Delete</button></div>
+    const thread = (th: Thread) => `<div class="item"><div>
+      <div class="row"><span class="pill">${t(`story.${th.status}`)}</span><span class="muted small">${t('story.writtenAt', { n: th.at })}${th.status === 'live' && th.untouched ? t('story.untouched', { n: th.untouched }) : ''}</span></div>
+      <input type="text" data-f="title" data-id="${esc(th.id)}" value="${esc(th.title)}">
+      <textarea rows="2" style="height:auto" data-f="pressure" data-id="${esc(th.id)}" placeholder="${esc(t('story.pressurePlaceholder'))}">${esc(th.pressure)}</textarea>
+      <textarea rows="4" style="height:auto" data-f="signs" data-id="${esc(th.id)}" placeholder="${esc(t('story.signsPlaceholder'))}">${esc(th.signs.join('\n'))}</textarea>
+      <input type="text" data-f="question" data-id="${esc(th.id)}" value="${esc(th.question)}" placeholder="${esc(t('story.questionPlaceholder'))}">
+      <div class="muted small">${t('story.nextSign', { sign: esc(th.signs[th.next] ?? '—') })}</div>
+      <div class="row"><button data-act="save" data-id="${esc(th.id)}">${t('save')}</button>${th.status === 'live' ? `<button data-act="quiet" data-id="${esc(th.id)}">${t('story.toQuiet')}</button><button data-act="resolved" data-id="${esc(th.id)}">${t('story.toResolved')}</button>` : `<button data-act="live" data-id="${esc(th.id)}">${t('story.bringBack')}</button>`}<button data-act="delete" data-id="${esc(th.id)}">${t('story.delete')}</button></div>
     </div></div>`;
-    body.innerHTML = `<div class="muted small">${esc(name || 'no chat open')}</div>
-    <p class="muted small">Experimental (docs/research/storylines.md). Threads are pressures of this world grown from the story so far — who pushes, what they want, signs they may show up as, an open question. The GM gets the live ones as "possible, never scheduled": your choices come first. The main model writes them in the background, so no reply waits.</p>
-    <label>Threads <select id="smode"><option value="off" ${s.story === 'off' ? 'selected' : ''}>off</option><option value="manual" ${s.story === 'manual' ? 'selected' : ''}>only when I ask</option><option value="auto" ${s.story === 'auto' ? 'selected' : ''}>also on their own when the story stalls</option></select></label>
-    <label>Written by <select id="smodel"><option value="main" ${s.storyModel !== 'aux' ? 'selected' : ''}>the main model</option><option value="aux" ${s.storyModel === 'aux' ? 'selected' : ''}>the auxiliary model</option></select></label>
-    <div class="muted small">On their own: when no thread is live, after turn ${STORY_RULES.minTurns}, when the scene has gone slack ${STORY_RULES.slackTurns} turns in a row, at most every ${STORY_RULES.cooldown} turns. A thread nobody touches for ${STORY_RULES.quietAfter} turns goes quiet.</div>
-    <div class="row" style="margin-top:8px"><button class="primary" id="want" ${s.story === 'off' || !key ? 'disabled' : ''}>${story.wanted ? 'Asked: after your next message' : 'Write threads after my next message'}</button></div>
-    <div class="muted small" style="margin:8px 0">Pace of the scene: ${story.pace ?? '—'}${story.pace === 'slack' && story.slack > 1 ? ` (${story.slack} turns in a row)` : ''}${story.writing ? ' · writing now…' : ''}</div>
-    ${threads.length ? threads.map(thread).join('') : '<div class="muted">No threads yet.</div>'}`;
+    body.innerHTML = `<div class="muted small">${esc(name || t('chat.none'))}</div>
+    <p class="muted small">${t('story.about')}</p>
+    <label>${t('story.threads')} <select id="smode"><option value="off" ${s.story === 'off' ? 'selected' : ''}>${t('story.off')}</option><option value="manual" ${s.story === 'manual' ? 'selected' : ''}>${t('story.manual')}</option><option value="auto" ${s.story === 'auto' ? 'selected' : ''}>${t('story.auto')}</option></select></label>
+    <label>${t('story.writtenBy')} <select id="smodel"><option value="main" ${s.storyModel !== 'aux' ? 'selected' : ''}>${t('story.main')}</option><option value="aux" ${s.storyModel === 'aux' ? 'selected' : ''}>${t('story.aux')}</option></select></label>
+    <div class="muted small">${t('story.rules', { min: STORY_RULES.minTurns, slack: STORY_RULES.slackTurns, cooldown: STORY_RULES.cooldown, quiet: STORY_RULES.quietAfter })}</div>
+    <div class="row" style="margin-top:8px"><button class="primary" id="want" ${s.story === 'off' || !key ? 'disabled' : ''}>${story.wanted ? t('story.asked') : t('story.want')}</button></div>
+    <div class="muted small" style="margin:8px 0">${t('story.pace', { pace: story.pace ? esc(paceName(t, story.pace)) : '—' })}${story.pace === 'slack' && story.slack > 1 ? t('story.paceRow', { n: story.slack }) : ''}${story.writing ? t('story.writingNow') : ''}</div>
+    ${threads.length ? threads.map(thread).join('') : `<div class="muted">${t('story.none')}</div>`}`;
     $<HTMLSelectElement>('smode').onchange = async () => {
       await d.save({ story: $<HTMLSelectElement>('smode').value as All['story'] });
       await renderPanel(doc, d);
@@ -386,13 +388,13 @@ export async function renderPanel(doc: Document, d: PanelDeps): Promise<void> {
         const id = b.dataset.id!;
         const act = b.dataset.act!;
         return edit((x) => {
-          const t = x.threads.find((y) => y.id === id);
-          if (!t) return;
+          const th = x.threads.find((y) => y.id === id);
+          if (!th) return;
           if (act === 'delete') x.threads = x.threads.filter((y) => y.id !== id);
           else if (act === 'save') {
-            Object.assign(t, { title: field(id, 'title').trim() || t.title, pressure: field(id, 'pressure').trim(), question: field(id, 'question').trim(), signs: field(id, 'signs').split('\n').map((l) => l.trim()).filter(Boolean) });
-            t.next = Math.min(t.next, Math.max(0, t.signs.length - 1));
-          } else Object.assign(t, { status: act, untouched: 0 });
+            Object.assign(th, { title: field(id, 'title').trim() || th.title, pressure: field(id, 'pressure').trim(), question: field(id, 'question').trim(), signs: field(id, 'signs').split('\n').map((l) => l.trim()).filter(Boolean) });
+            th.next = Math.min(th.next, Math.max(0, th.signs.length - 1));
+          } else Object.assign(th, { status: act, untouched: 0 });
         });
       };
     }
@@ -403,10 +405,10 @@ export async function renderPanel(doc: Document, d: PanelDeps): Promise<void> {
     const entries = await d.traces.index();
     const chat = await d.chat();
     const here = entries.filter((e) => e.chat === chat.key).length;
-    body.innerHTML = `<p class="muted small">The plugin keeps the trace of the last ${s.traceTurns} turns ${d.traceHome === 'device' ? 'on this device (not in the save)' : 'in the RisuAI save'}: every call to the auxiliary model with its prompt and answer, every decision${s.traceRequest ? ', and the request as RisuAI gave it' : ''}. Kept now: ${entries.length} turn(s), ${here} in this chat.</p>
-    <div class="row"><label>Chats <select id="scope"><option value="chat">this chat</option><option value="all">all chats</option></select></label>
-    <label>Turns <select id="last"><option value="1">the last one</option><option value="5">last 5</option><option value="0" selected>all kept</option></select></label></div>
-    <div class="row"><button class="primary" id="dl">Download .jsonl</button><button id="show">Show as text</button><button id="copy">Copy</button><button id="clear">Clear traces</button></div>
+    body.innerHTML = `<p class="muted small">${t('trace.about', { n: s.traceTurns, where: d.traceHome === 'device' ? t('trace.device') : t('trace.save'), request: s.traceRequest ? t('trace.request') : '', kept: entries.length, here })}</p>
+    <div class="row"><label>${t('trace.chats')} <select id="scope"><option value="chat">${t('trace.thisChat')}</option><option value="all">${t('trace.allChats')}</option></select></label>
+    <label>${t('trace.turns')} <select id="last"><option value="1">${t('trace.lastOne')}</option><option value="5">${t('trace.last5')}</option><option value="0" selected>${t('trace.allKept')}</option></select></label></div>
+    <div class="row"><button class="primary" id="dl">${t('trace.download')}</button><button id="show">${t('trace.show')}</button><button id="copy">${t('copy')}</button><button id="clear">${t('trace.clear')}</button></div>
     <div id="status" class="muted small" style="margin:8px 0"></div><div id="text"></div>`;
     const build = async () => {
       const scope = $<HTMLSelectElement>('scope').value;
@@ -424,40 +426,50 @@ export async function renderPanel(doc: Document, d: PanelDeps): Promise<void> {
       const r = await build();
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
       download(doc, `ro-trace-${stamp}.jsonl`, r.text);
-      status(`${r.turns} turn(s), ${(r.text.length / 1024).toFixed(0)} KB. If no file appeared, use "Show as text" and copy it.`);
+      status(t('trace.downloaded', { n: r.turns, kb: (r.text.length / 1024).toFixed(0) }));
     };
     $('show').onclick = async () => {
       const r = await build();
       showText(r.text);
-      status(`${r.turns} turn(s), ${(r.text.length / 1024).toFixed(0)} KB.`);
+      status(t('trace.shown', { n: r.turns, kb: (r.text.length / 1024).toFixed(0) }));
     };
     $('copy').onclick = async () => {
       const r = await build();
       const ok = await copy(doc, showText(r.text));
-      status(ok ? `Copied: ${r.turns} turn(s), ${(r.text.length / 1024).toFixed(0)} KB.` : 'This RisuAI does not let plugins copy: the text is selected below, copy it by hand.');
+      status(ok ? t('trace.copied', { n: r.turns, kb: (r.text.length / 1024).toFixed(0) }) : t('trace.noCopy'));
     };
     $('clear').onclick = async () => {
-      if (!confirm('Delete every kept trace?')) return;
+      if (!confirm(t('trace.confirmClear'))) return;
       await d.traces.clear();
       await renderPanel(doc, d);
     };
     return;
   }
 
-  body.innerHTML = `<h3>Mechanisms</h3>
-  <label><input type="checkbox" id="enabled" ${s.enabled ? 'checked' : ''}> On</label>
-  <label><input type="checkbox" id="heard" ${s.heard ? 'checked' : ''}> Cut what nobody could perceive (thoughts, hidden feelings)</label>
-  <label style="margin-left:24px"><input type="checkbox" id="hearingNow" ${s.hearingNow ? 'checked' : ''}> Who hears thoughts is decided each turn (asleep, away, a spell)</label>
-  <label><input type="checkbox" id="canon" ${s.canon ? 'checked' : ''}> First-contact canon (things named aloud that this world may not know)</label>
-  <label><input type="checkbox" id="size" ${s.size ? 'checked' : ''}> Reply size decided each turn</label>
-  <h3>Sizes</h3>
-  <label>short <input type="text" id="short" value="${esc(s.sizes.short)}"></label>
-  <label>medium <input type="text" id="medium" value="${esc(s.sizes.medium)}"></label>
-  <label>long <input type="text" id="long" value="${esc(s.sizes.long)}"></label>
-  <h3>Trace</h3>
-  <label>Keep the last <input type="number" id="traceTurns" min="1" max="500" value="${s.traceTurns}"> turns</label>
-  <label><input type="checkbox" id="traceRequest" ${s.traceRequest ? 'checked' : ''}> Keep the whole request in the trace (long; shows what the model was sent)</label>
-  <div class="row"><button class="primary" id="save">Save</button><span id="saved" class="muted"></span></div>`;
+  const langSetting: LangSetting = s.lang ?? 'auto';
+  const langOption = (v: LangSetting, label: string) => `<option value="${v}" ${langSetting === v ? 'selected' : ''}>${esc(label)}</option>`;
+  body.innerHTML = `<h3>${t('settings.language')}</h3>
+  <label><select id="lang">${langOption('auto', t('settings.auto', { lang: LANG_NAMES[detectLang(typeof navigator === 'undefined' ? undefined : navigator)] }))}${(['en', 'ko', 'ru'] as const).map((l) => langOption(l, LANG_NAMES[l])).join('')}</select></label>
+  <h3>${t('settings.mechanisms')}</h3>
+  <label><input type="checkbox" id="enabled" ${s.enabled ? 'checked' : ''}> ${t('settings.on')}</label>
+  <label><input type="checkbox" id="heard" ${s.heard ? 'checked' : ''}> ${t('settings.heard')}</label>
+  <label style="margin-left:24px"><input type="checkbox" id="hearingNow" ${s.hearingNow ? 'checked' : ''}> ${t('settings.hearingNow')}</label>
+  <label><input type="checkbox" id="canon" ${s.canon ? 'checked' : ''}> ${t('settings.canon')}</label>
+  <label><input type="checkbox" id="size" ${s.size ? 'checked' : ''}> ${t('settings.size')}</label>
+  <h3>${t('settings.sizes')}</h3>
+  <div class="muted small">${t('settings.sizesHint')}</div>
+  <label>${t('size.short')} <input type="text" id="short" value="${esc(s.sizes.short)}"></label>
+  <label>${t('size.medium')} <input type="text" id="medium" value="${esc(s.sizes.medium)}"></label>
+  <label>${t('size.long')} <input type="text" id="long" value="${esc(s.sizes.long)}"></label>
+  <h3>${t('settings.trace')}</h3>
+  <label>${t('settings.keep', { input: `<input type="number" id="traceTurns" min="1" max="500" value="${s.traceTurns}">` })}</label>
+  <label><input type="checkbox" id="traceRequest" ${s.traceRequest ? 'checked' : ''}> ${t('settings.traceRequest')}</label>
+  <div class="row"><button class="primary" id="save">${t('save')}</button><span id="saved" class="muted"></span></div>`;
+  // The language applies at once: the page is drawn again in it.
+  $<HTMLSelectElement>('lang').onchange = async () => {
+    await d.save({ lang: $<HTMLSelectElement>('lang').value as LangSetting });
+    await renderPanel(doc, d);
+  };
   $('save').onclick = async () => {
     await d.save({
       enabled: $('enabled').checked,
@@ -469,6 +481,6 @@ export async function renderPanel(doc: Document, d: PanelDeps): Promise<void> {
       traceTurns: Math.min(500, Math.max(1, Number($('traceTurns').value) || 30)),
       traceRequest: $('traceRequest').checked,
     });
-    $('saved').textContent = 'saved';
+    $('saved').textContent = t('settings.saved');
   };
 }

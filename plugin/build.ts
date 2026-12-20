@@ -12,7 +12,7 @@ import { parseTemplateFile, precompileTemplate } from '../src/prompts/library.ts
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
-export const PLUGIN_VERSION = '0.2.0';
+export const PLUGIN_VERSION = '0.3.0';
 /** Every prompt the plugin renders (test/plugin.test.ts checks the list against plugin/src). */
 export const PROMPTS = ['gm/desk.md', 'gm/listeners.md', 'canon/decide.md', 'world/primer.md', 'world/facts.md', 'story/write.md', 'story/tick.md'];
 
