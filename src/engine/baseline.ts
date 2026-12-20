@@ -35,6 +35,42 @@ export function splitPlan(content: string): { text: string; plan?: string } {
   return { text: strayTags(content.slice(close.index + close[0].length)), ...(plan ? { plan } : {}) };
 }
 
+/**
+ * Endpoints that emulate tools in the prompt (e.g. claude-max-api-proxy: `<tool_call>{"name": …, "arguments": …}</tool_call>`)
+ * pass the envelope through as text when the model closes it badly (a stray `</invoke>` or `</reasoning>` after the JSON).
+ * Finds the first envelope whose JSON object is complete and turns it into a tool call; undefined when there is none.
+ */
+export function salvageToolCall(content: string | null | undefined, toolNames: string[]): ToolCall | undefined {
+  if (!content) return undefined;
+  const at = content.indexOf('<tool_call>');
+  if (at < 0) return undefined;
+  const start = content.indexOf('{', at);
+  if (start < 0) return undefined;
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < content.length; i++) {
+    const c = content[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') inString = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) {
+      try {
+        const parsed = JSON.parse(content.slice(start, i + 1)) as { name?: unknown; arguments?: unknown };
+        if (typeof parsed.name !== 'string' || !toolNames.includes(parsed.name)) return undefined;
+        const args = typeof parsed.arguments === 'string' ? parsed.arguments : JSON.stringify(parsed.arguments ?? {});
+        return { id: `salvaged_${Date.now().toString(36)}`, type: 'function', function: { name: parsed.name, arguments: args } };
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
 const GuardZ = z.object({
   ok: z.boolean(),
   problems: z.array(z.object({ quote: z.string(), why: z.string() })).nullish(),
@@ -559,12 +595,30 @@ export class BaselineEngine implements Engine {
     const label = String(attrs.step ?? attrs.probe ?? '');
     for (let round = 0; ; round++) {
       const final = round >= rounds;
-      const res = await this.ctx.llm.chat(
+      let res = await this.ctx.llm.chat(
         r.spec,
         { noCache: true, sampleKey: this.ctx.variant, messages, params: { ...r.params, extra: { ...r.params.extra, tools, tool_choice: final ? 'none' : round === 0 && this.opts.agent?.force ? FORCE_ASK : 'auto' } } },
         { role, tracer: this.ctx.tracer, variant: this.ctx.variant, fallbacks: r.fallbacks, refusal: r.refusal, maxAttempts: r.maxAttempts, traceAttrs: { ...attrs, round } },
       );
       m.add(res);
+      if (!res.toolCalls?.length) {
+        const salvaged = salvageToolCall(res.content, tools.map((t) => t.function.name));
+        if (salvaged) {
+          this.log.push(`[${label}] tool call salvaged from text (malformed <tool_call> envelope)`);
+          res = { ...res, content: '', toolCalls: [salvaged] };
+        }
+      }
+      // Some OpenAI-compatible endpoints (e.g. a CLI-backed proxy that emulates tools in the prompt) ignore
+      // tool_choice 'none': a last-round tool call would leave the passage empty. Ask once more with no tools offered.
+      if (final && res.toolCalls?.length && !res.content?.trim()) {
+        this.log.push(`[${label}] final round: tool_choice none ignored, asked again without tools`);
+        res = await this.ctx.llm.chat(
+          r.spec,
+          { noCache: true, sampleKey: this.ctx.variant, messages, params: { ...r.params, extra: { ...r.params.extra } } },
+          { role, tracer: this.ctx.tracer, variant: this.ctx.variant, fallbacks: r.fallbacks, refusal: r.refusal, maxAttempts: r.maxAttempts, traceAttrs: { ...attrs, round, retryNoTools: true } },
+        );
+        m.add(res);
+      }
       if (!res.toolCalls?.length || final) {
         if (visible) this.ctx.onDelta?.({ content: res.content });
         return res;
